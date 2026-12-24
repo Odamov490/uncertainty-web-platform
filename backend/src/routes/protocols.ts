@@ -12,6 +12,7 @@ import {
 import { prisma } from "../lib/prisma";
 import { AuthRequest, logAudit, requireAuth, requireRoles } from "../middleware/auth";
 import { generateProtocolPdfBuffer } from "../services/pdfService";
+import { makeVerifyToken } from "../utils/auth";
 
 const router = Router();
 
@@ -141,12 +142,16 @@ function serializeProtocol(p: any) {
     variables: safeJsonParse<string[]>(p.variablesJson, []),
     meta: safeJsonParse<Record<string, any>>(p.metaJson, {}),
     equipment: safeJsonParse<EquipmentItem[]>(p.equipmentJson, []),
-    correlations: safeJsonParse<Array<{ v1: string; v2: string }>>(p.correlationsJson, []),
+    correlations: safeJsonParse<Array<{ v1: string; v2: string; r?: number | null; auto?: boolean }>>(p.correlationsJson, []),
     rows: measurements,
     executors,
     normMin: p.normMin,
     normMax: p.normMax,
     precisionMode: p.precisionMode,
+    calcMode: p.calcMode || "gum",
+    coverageProbability: p.coverageProbability || 95.45,
+    version: p.version || 1,
+    verifyToken: p.verifyToken || null,
     verification: safeJsonParse<any>(p.verificationJson, null),
     lastResult: safeJsonParse<GumCalculationResult | null>(p.lastResultJson, null),
     createdBy: p.createdBy || null,
@@ -299,6 +304,8 @@ router.post("/", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: Aut
         normMin: parsed.normMin,
         normMax: parsed.normMax,
         precisionMode,
+        verifyToken: makeVerifyToken(),
+        equipmentSnapshotJson: JSON.stringify(equipment),
         verificationJson: parsed.verification ? JSON.stringify(parsed.verification) : null,
         lastResultJson: lastResult ? JSON.stringify(lastResult) : null,
         payloadJson: JSON.stringify(req.body || {}),

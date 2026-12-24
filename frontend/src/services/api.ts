@@ -229,6 +229,115 @@ export async function updateTemplateApi(id: string, payload: Partial<FormulaTemp
   return parseApiResponse<FormulaTemplateItem>(res, "Shablon yangilashda xato");
 }
 
+export async function apiFetch<T = any>(path: string, init: RequestInit = {}, fallbackError = "So‘rov xatosi"): Promise<T> {
+  const res = await fetch(`${API_URL}${path}`, {
+    ...init,
+    credentials: "include",
+    headers: {
+      ...authHeaders(init.body ? { "Content-Type": "application/json" } : {}),
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+  return parseApiResponse<T>(res, fallbackError);
+}
+
+export async function logoutApi() {
+  await fetch(`${API_URL}/auth/logout`, { method: "POST", credentials: "include" }).catch(() => {});
+}
+
+// Dashboard & Admin
+export async function getDashboardApi() {
+  return apiFetch("/dashboard", {}, "Bosh sahifa ma’lumotlarini yuklashda xato");
+}
+
+export async function listAuditApi() {
+  return apiFetch<any[]>("/audit", {}, "Audit jurnalini yuklashda xato");
+}
+
+export async function listUsersApi() {
+  return apiFetch<any[]>("/auth/users", {}, "Foydalanuvchilarni yuklashda xato");
+}
+
+export async function createUserApi(payload: any) {
+  return apiFetch("/auth/users", { method: "POST", body: JSON.stringify(payload) }, "Foydalanuvchi yaratishda xato");
+}
+
+export async function updateUserApi(id: string, payload: any) {
+  return apiFetch(`/auth/users/${id}`, { method: "PATCH", body: JSON.stringify(payload) }, "Yangilashda xato");
+}
+
+// Public QR verify
+export async function publicVerifyApi(token: string) {
+  return apiFetch(`/verify/${encodeURIComponent(token)}`, {}, "Hujjat topilmadi");
+}
+
+// Equipment Verifications
+export async function listEqVerificationsApi(equipmentId?: string) {
+  const qs = equipmentId ? `?equipmentId=${encodeURIComponent(equipmentId)}` : "";
+  return apiFetch<any[]>(`/verifications/equipment${qs}`, {}, "Qurilma verifikatsiyalarini yuklashda xato");
+}
+
+export async function createEqVerificationApi(payload: any) {
+  return apiFetch("/verifications/equipment", { method: "POST", body: JSON.stringify(payload) }, "Yaratishda xato");
+}
+
+export async function eqVerificationActionApi(id: string, action: "submit" | "approve" | "reject" | "duplicate") {
+  return apiFetch(`/verifications/equipment/${id}/${action}`, { method: "POST" }, "Amalni bajarishda xato");
+}
+
+// Method Verifications
+export async function listMeVerificationsApi() {
+  return apiFetch<any[]>("/verifications/method", {}, "Metod verifikatsiyalarini yuklashda xato");
+}
+
+export async function createMeVerificationApi(payload: any) {
+  return apiFetch("/verifications/method", { method: "POST", body: JSON.stringify(payload) }, "Yaratishda xato");
+}
+
+export async function meVerificationActionApi(id: string, action: "submit" | "approve" | "reject" | "duplicate") {
+  return apiFetch(`/verifications/method/${id}/${action}`, { method: "POST" }, "Amalni bajarishda xato");
+}
+
+// Control Series (Shewhart charts)
+export async function listControlSeriesApi() {
+  return apiFetch<any[]>("/control-series", {}, "Nazorat seriyalarini yuklashda xato");
+}
+
+export async function createControlSeriesApi(payload: any) {
+  return apiFetch("/control-series", { method: "POST", body: JSON.stringify(payload) }, "Seriya yaratishda xato");
+}
+
+export async function addControlPointApi(seriesId: string, payload: { date?: string; value: number; note?: string }) {
+  return apiFetch(`/control-series/${seriesId}/points`, { method: "POST", body: JSON.stringify(payload) }, "Nuqta qo‘shishda xato");
+}
+
+// Modular verification calc endpoints
+export async function calcMultipointApi(payload: any) {
+  return apiFetch("/calc/verification/multipoint", { method: "POST", body: JSON.stringify(payload) });
+}
+export async function calcComparisonApi(payload: any) {
+  return apiFetch("/calc/verification/comparison", { method: "POST", body: JSON.stringify(payload) });
+}
+export async function calcRepeatabilityApi(payload: any) {
+  return apiFetch("/calc/verification/repeatability", { method: "POST", body: JSON.stringify(payload) });
+}
+export async function calcIntermediateApi(payload: any) {
+  return apiFetch("/calc/verification/intermediate-precision", { method: "POST", body: JSON.stringify(payload) });
+}
+export async function calcTruenessApi(payload: any) {
+  return apiFetch("/calc/verification/trueness", { method: "POST", body: JSON.stringify(payload) });
+}
+export async function calcLinearityApi(payload: any) {
+  return apiFetch("/calc/verification/linearity", { method: "POST", body: JSON.stringify(payload) });
+}
+export async function calcLodLoqApi(payload: any) {
+  return apiFetch("/calc/verification/lod-loq", { method: "POST", body: JSON.stringify(payload) });
+}
+export async function calcValidationUncertaintyApi(payload: any) {
+  return apiFetch("/calc/verification/validation-uncertainty", { method: "POST", body: JSON.stringify(payload) });
+}
+
+// Delete Template
 export async function deleteTemplateApi(id: string) {
   const res = await fetch(`${API_URL}/templates/${id}`, {
     method: "DELETE",

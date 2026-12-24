@@ -9,6 +9,8 @@ datasource db {
 
 enum Role {
   ADMIN
+  METROLOGIST
+  EXECUTOR
   ENGINEER
   REVIEWER
   VIEWER
@@ -19,101 +21,174 @@ enum ProtocolStatus {
   REVIEW
   APPROVED
   ARCHIVED
+  CANCELLED
+}
+
+enum EquipmentStatus {
+  ACTIVE
+  EXPIRED
+  BLOCKED
+  RETIRED
+}
+
+enum MethodVerificationStatus {
+  NOT_VERIFIED
+  VERIFIED
+  EXPIRED
+}
+
+enum EquipmentVerificationType {
+  MULTIPOINT
+  CONTROL_CHECK
+  COMPARISON
+}
+
+enum EquipmentConclusion {
+  YAROQLI
+  YAROQSIZ
+  SHARTLI
+}
+
+enum MethodConclusion {
+  MUVOFIQ
+  MUVOFIQ_EMAS
+  SHARTLI
 }
 
 model User {
-  id           String     @id @default(cuid())
-  email        String     @unique
+  id           String   @id @default(cuid())
+  email        String   @unique
   passwordHash String
   fullName     String
-  category     String     @default("Yetakchi mutaxassis")
-  role         Role       @default(ENGINEER)
-  isActive     Boolean    @default(true)
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
-
-  createdProtocols  Protocol[] @relation("ProtocolCreatedBy")
-  updatedProtocols  Protocol[] @relation("ProtocolUpdatedBy")
-  reviewedProtocols Protocol[] @relation("ProtocolReviewedBy")
-  auditLogs         AuditLog[]
-}
-
-model EquipmentCatalog {
-  id           String   @id @default(cuid())
-  code         String?  @unique
-  param        String
-  name         String
-  range        String   @default("")
-  unit         String   @default("")
-  error        String   @default("0")
-  mode         String   @default("abs")
-  serialNumber String   @default("")
-  notes        String   @default("")
+  category     String   @default("Yetakchi mutaxassis")
+  role         Role     @default(EXECUTOR)
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  createdProtocols       Protocol[]              @relation("ProtocolCreatedBy")
+  updatedProtocols       Protocol[]              @relation("ProtocolUpdatedBy")
+  reviewedProtocols      Protocol[]              @relation("ProtocolReviewedBy")
+  equipmentVerifications EquipmentVerification[] @relation("EqVerPerformedBy")
+  methodVerifications    MethodVerification[]    @relation("MeVerPerformedBy")
+  auditLogs              AuditLog[]
+}
+
+model EquipmentCatalog {
+  id                       String          @id @default(cuid())
+  code                     String?         @unique
+  param                    String
+  name                     String
+  type                     String          @default("")
+  range                    String          @default("")
+  unit                     String          @default("")
+  error                    String          @default("0")
+  mode                     String          @default("abs")
+  serialNumber             String          @default("")
+  certificateNo            String          @default("")
+  calibratedAt             DateTime?
+  validUntil               DateTime?
+  verificationIntervalDays Int             @default(365)
+  lastVerifiedAt           DateTime?
+  nextVerificationDue      DateTime?
+  status                   EquipmentStatus @default(ACTIVE)
+  notes                    String          @default("")
+  isActive                 Boolean         @default(true)
+  createdAt                DateTime        @default(now())
+  updatedAt                DateTime        @updatedAt
+
+  verifications  EquipmentVerification[]
+  controlSeries  ControlSeries[]
 }
 
 model FormulaTemplate {
-  id                      String   @id @default(cuid())
-  key                     String   @unique
+  id                      String                   @id @default(cuid())
+  key                     String                   @unique
   name                    String
-  description             String   @default("")
-  normStd                 String   @default("")
-  methodStd               String   @default("")
-  resultSymbol            String   @default("X")
-  resultUnit              String   @default("")
+  description             String                   @default("")
+  normStd                 String                   @default("")
+  methodStd               String                   @default("")
+  resultSymbol            String                   @default("X")
+  resultUnit              String                   @default("")
   formula                 String
   variablesJson           String
-  defaultMetaJson         String   @default("{}")
-  defaultEquipmentJson    String   @default("[]")
-  defaultRowsJson         String   @default("[]")
-  defaultCorrelationsJson String   @default("[]")
-  normMin                 String   @default("")
-  normMax                 String   @default("")
-  isSystem                Boolean  @default(false)
-  createdAt               DateTime @default(now())
-  updatedAt               DateTime @updatedAt
+  defaultMetaJson         String                   @default("{}")
+  defaultEquipmentJson    String                   @default("[]")
+  defaultRowsJson         String                   @default("[]")
+  defaultCorrelationsJson String                   @default("[]")
+  normMin                 String                   @default("")
+  normMax                 String                   @default("")
+  ownerId                 String?
+  isPublic                Boolean                  @default(true)
+  isSystem                Boolean                  @default(false)
+  verificationStatus      MethodVerificationStatus @default(NOT_VERIFIED)
+  lastVerifiedAt          DateTime?
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
+
+  methodVerifications MethodVerification[]
 }
 
 model Protocol {
-  id               String         @id @default(cuid())
-  code             String         @unique @default(cuid())
-  date             String
-  product          String         @default("")
-  normStd          String         @default("")
-  methodStd        String         @default("")
-  status           ProtocolStatus @default(DRAFT)
-  resultSymbol     String         @default("X")
-  resultUnit       String         @default("kPa")
-  formula          String         @default("F*1000/(l*b)")
-  variablesJson    String         @default("[\"F\",\"l\",\"b\"]")
-  metaJson         String         @default("{}")
-  equipmentJson    String         @default("[]")
-  correlationsJson String         @default("[]")
-  normMin          String         @default("")
-  normMax          String         @default("")
-  precisionMode    String         @default("auto")
-  verificationJson String?
-  lastResultJson   String?
-  payloadJson      String         @default("{}")
-  createdById      String?
-  updatedById      String?
-  reviewedById     String?
-  approvedAt       DateTime?
-  createdAt        DateTime       @default(now())
-  updatedAt        DateTime       @updatedAt
+  id                    String         @id @default(cuid())
+  code                  String         @unique @default(cuid())
+  date                  String
+  product               String         @default("")
+  normStd               String         @default("")
+  methodStd             String         @default("")
+  templateId            String?
+  status                ProtocolStatus @default(DRAFT)
+  resultSymbol          String         @default("X")
+  resultUnit            String         @default("kPa")
+  formula               String         @default("F*1000/(l*b)")
+  variablesJson         String         @default("[\"F\",\"l\",\"b\"]")
+  metaJson              String         @default("{}")
+  equipmentJson         String         @default("[]")
+  equipmentSnapshotJson String         @default("[]")
+  correlationsJson      String         @default("[]")
+  normMin               String         @default("")
+  normMax               String         @default("")
+  precisionMode         String         @default("auto")
+  calcMode              String         @default("gum")
+  coverageProbability   Float          @default(95.45)
+  version               Int            @default(1)
+  verificationJson      String?
+  lastResultJson        String?
+  payloadJson           String         @default("{}")
+  createdById           String?
+  updatedById           String?
+  reviewedById          String?
+  approvedById          String?
+  approvedAt            DateTime?
+  verifyToken           String?        @unique
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
 
   createdBy    User?                 @relation("ProtocolCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   updatedBy    User?                 @relation("ProtocolUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   reviewedBy   User?                 @relation("ProtocolReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
   measurements ProtocolMeasurement[]
   executors    ProtocolExecutor[]
+  revisions    ProtocolRevision[]
   auditLogs    AuditLog[]
 
   @@index([status])
   @@index([date])
   @@index([createdById])
+}
+
+model ProtocolRevision {
+  id           String   @id @default(cuid())
+  protocolId   String
+  version      Int
+  snapshotJson String
+  changedById  String?
+  reason       String   @default("")
+  createdAt    DateTime @default(now())
+
+  protocol Protocol @relation(fields: [protocolId], references: [id], onDelete: Cascade)
+
+  @@index([protocolId])
 }
 
 model ProtocolMeasurement {
@@ -139,15 +214,104 @@ model ProtocolExecutor {
   @@index([protocolId])
 }
 
+model EquipmentVerification {
+  id             String                    @id @default(cuid())
+  number         String                    @unique
+  equipmentId    String
+  type           EquipmentVerificationType @default(MULTIPOINT)
+  date           String
+  performedById  String?
+  criteriaJson   String                    @default("{}")
+  dataJson       String                    @default("{}")
+  resultJson     String?
+  conclusion     EquipmentConclusion       @default(YAROQLI)
+  conclusionNote String                    @default("")
+  status         ProtocolStatus            @default(DRAFT)
+  version        Int                       @default(1)
+  reviewedById   String?
+  approvedById   String?
+  approvedAt     DateTime?
+  verifyToken    String                    @unique
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+
+  equipment   EquipmentCatalog @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+  performedBy User?            @relation("EqVerPerformedBy", fields: [performedById], references: [id], onDelete: SetNull)
+
+  @@index([equipmentId])
+  @@index([status])
+}
+
+model ControlSeries {
+  id            String         @id @default(cuid())
+  equipmentId   String
+  name          String
+  unit          String         @default("")
+  centerValue   Float?
+  sdValue       Float?
+  baselineCount Int            @default(10)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  equipment EquipmentCatalog @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+  points    ControlPoint[]
+
+  @@index([equipmentId])
+}
+
+model ControlPoint {
+  id          String   @id @default(cuid())
+  seriesId    String
+  date        String
+  value       Float
+  note        String   @default("")
+  violation   String   @default("")
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  series ControlSeries @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+
+  @@index([seriesId])
+}
+
+model MethodVerification {
+  id               String           @id @default(cuid())
+  number           String           @unique
+  methodTemplateId String?
+  methodStandard   String           @default("")
+  analyte          String           @default("")
+  matrix           String           @default("")
+  date             String
+  performedById    String?
+  blocksJson       String           @default("{}")
+  criteriaJson     String           @default("{}")
+  resultJson       String?
+  conclusion       MethodConclusion @default(MUVOFIQ)
+  conclusionNote   String           @default("")
+  status           ProtocolStatus   @default(DRAFT)
+  version          Int              @default(1)
+  reviewedById     String?
+  approvedById     String?
+  approvedAt       DateTime?
+  verifyToken      String           @unique
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  methodTemplate FormulaTemplate? @relation(fields: [methodTemplateId], references: [id], onDelete: SetNull)
+  performedBy    User?            @relation("MeVerPerformedBy", fields: [performedById], references: [id], onDelete: SetNull)
+
+  @@index([status])
+}
+
 model AuditLog {
-  id          String    @id @default(cuid())
+  id          String   @id @default(cuid())
   protocolId  String?
   userId      String?
   action      String
   entityType  String
   entityId    String
-  detailsJson String    @default("{}")
-  createdAt   DateTime  @default(now())
+  detailsJson String   @default("{}")
+  createdAt   DateTime @default(now())
 
   protocol Protocol? @relation(fields: [protocolId], references: [id], onDelete: SetNull)
   user     User?     @relation(fields: [userId], references: [id], onDelete: SetNull)

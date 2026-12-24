@@ -8,6 +8,10 @@ interface Token {
   pos: number;
 }
 
+const MAX_FORMULA_LENGTH = 500;
+const MAX_AST_NODES = 128;
+const MAX_AST_DEPTH = 32;
+
 const CONSTANTS: Record<string, number> = {
   pi: Math.PI,
   e: Math.E,
@@ -69,9 +73,21 @@ function isIdentPart(ch: string): boolean {
   return /[\p{L}\p{N}_]/u.test(ch);
 }
 
+/**
+ * Tokenizer handles decimal commas inside numbers (e.g. `0,36`) ONLY when
+ * outside a function argument list, OR converts `(\d),(\d)` cleanly when
+ * surrounded by digits outside a comma-separated arg call.
+ * Specifically: if we are inside a function call like `min(1,2)` or `nthroot(3,8)`,
+ * `,` is ALWAYS an argument separator! Outside function calls, `,` between digits
+ * is treated as a decimal separator.
+ */
 export function tokenizeFormula(rawExpr: string): Token[] {
+  if (rawExpr.length > MAX_FORMULA_LENGTH) {
+    throw new Error(`Formula juda uzun (maksimum ${MAX_FORMULA_LENGTH} belgi)`);
+  }
   const expr = normalizeFormulaExpression(rawExpr);
   const tokens: Token[] = [];
+  const parenStack: boolean[] = []; // true if this '(' belongs to a function call
   let i = 0;
 
   while (i < expr.length) {
@@ -82,30 +98,57 @@ export function tokenizeFormula(rawExpr: string): Token[] {
       continue;
     }
 
+    const inFuncCall = parenStack.some((isFn) => isFn);
+
     if (/[0-9]/.test(ch) || (ch === "." && i + 1 < expr.length && /[0-9]/.test(expr[i + 1]))) {
       const start = i;
-      let hasDot = false;
-      while (i < expr.length && (/[0-9]/.test(expr[i]) || expr[i] === ".")) {
-        if (expr[i] === ".") {
-          if (hasDot) throw new Error(`Noto‘g‘ri son formati (pozitsiya ${i})`);
-          hasDot = true;
+      let hasDec = false;
+      let value = "";
+      while (i < expr.length) {
+        const c = expr[i];
+        if (/[0-9]/.test(c)) {
+          value += c;
+          i++;
+        } else if (c === ".") {
+          if (hasDec) throw new Error(`Noto‘g‘ri son formati (pozitsiya ${i})`);
+          hasDec = true;
+          value += ".";
+          i++;
+        } else if (
+          c === "," &&
+          !inFuncCall &&
+          !hasDec &&
+          i + 1 < expr.length &&
+          /[0-9]/.test(expr[i + 1])
+        ) {
+          hasDec = true;
+          value += ".";
+          i++;
+        } else {
+          break;
         }
-        i++;
       }
       if (i < expr.length && (expr[i] === "e" || expr[i] === "E")) {
-        const expPos = i;
+        const expStart = i;
+        let expStr = expr[i];
         i++;
-        if (i < expr.length && (expr[i] === "+" || expr[i] === "-")) i++;
+        if (i < expr.length && (expr[i] === "+" || expr[i] === "-")) {
+          expStr += expr[i];
+          i++;
+        }
         let hasExpDigits = false;
         while (i < expr.length && /[0-9]/.test(expr[i])) {
           hasExpDigits = true;
+          expStr += expr[i];
           i++;
         }
-        if (!hasExpDigits) {
-          i = expPos;
+        if (hasExpDigits) {
+          value += expStr;
+        } else {
+          i = expStart;
         }
       }
-      tokens.push({ type: "number", value: expr.slice(start, i), pos: start });
+      tokens.push({ type: "number", value, pos: start });
       continue;
     }
 
@@ -127,11 +170,14 @@ export function tokenizeFormula(rawExpr: string): Token[] {
       continue;
     }
     if (ch === "(") {
+      const prev = tokens[tokens.length - 1];
+      parenStack.push(prev?.type === "ident");
       tokens.push({ type: "lparen", value: ch, pos: i });
       i++;
       continue;
     }
     if (ch === ")") {
+      parenStack.pop();
       tokens.push({ type: "rparen", value: ch, pos: i });
       i++;
       continue;
@@ -158,51 +204,66 @@ type AstNode =
 function parseAst(tokens: Token[], allowedVars: Set<string>): AstNode {
   if (!tokens.length) throw new Error("Formula bo‘sh");
   let pos = 0;
+  let nodeCount = 0;
 
   const peek = () => tokens[pos];
   const consume = () => tokens[pos++];
+  const bump = (depth: number) => {
+    nodeCount++;
+    if (nodeCount > MAX_AST_NODES) {
+      throw new Error(`Formula juda murakkab (maksimum ${MAX_AST_NODES} element)`);
+    }
+    if (depth > MAX_AST_DEPTH) {
+      throw new Error(`Formula qavslari juda chuqur (maksimum ${MAX_AST_DEPTH})`);
+    }
+  };
 
-  function parseExpression(): AstNode {
-    let left = parseTerm();
+  function parseExpression(depth: number): AstNode {
+    let left = parseTerm(depth);
     while (peek()?.type === "op" && (peek().value === "+" || peek().value === "-")) {
       const op = consume().value as "+" | "-";
-      const right = parseTerm();
+      const right = parseTerm(depth);
+      bump(depth);
       left = { kind: "binary", op, left, right };
     }
     return left;
   }
 
-  function parseTerm(): AstNode {
-    let left = parseUnary();
+  function parseTerm(depth: number): AstNode {
+    let left = parseUnary(depth);
     while (peek()?.type === "op" && (peek().value === "*" || peek().value === "/")) {
       const op = consume().value as "*" | "/";
-      const right = parseUnary();
+      const right = parseUnary(depth);
+      bump(depth);
       left = { kind: "binary", op, left, right };
     }
     return left;
   }
 
-  function parseUnary(): AstNode {
+  function parseUnary(depth: number): AstNode {
     if (peek()?.type === "op" && (peek().value === "+" || peek().value === "-")) {
       const op = consume().value as "+" | "-";
-      return { kind: "unary", op, operand: parseUnary() };
+      bump(depth);
+      return { kind: "unary", op, operand: parseUnary(depth + 1) };
     }
-    return parsePower();
+    return parsePower(depth);
   }
 
-  function parsePower(): AstNode {
-    const base = parsePrimary();
+  function parsePower(depth: number): AstNode {
+    const base = parsePrimary(depth);
     if (peek()?.type === "op" && peek().value === "^") {
       consume();
-      const exponent = parseUnary();
+      const exponent = parseUnary(depth + 1);
+      bump(depth);
       return { kind: "binary", op: "^", left: base, right: exponent };
     }
     return base;
   }
 
-  function parsePrimary(): AstNode {
+  function parsePrimary(depth: number): AstNode {
     const tok = peek();
     if (!tok) throw new Error("Formula kutilmaganda tugadi");
+    bump(depth);
 
     if (tok.type === "number") {
       consume();
@@ -213,7 +274,7 @@ function parseAst(tokens: Token[], allowedVars: Set<string>): AstNode {
 
     if (tok.type === "lparen") {
       consume();
-      const expr = parseExpression();
+      const expr = parseExpression(depth + 1);
       if (peek()?.type !== "rparen") {
         throw new Error(`Yopuvchi qavs ")" topilmadi (pozitsiya ${tok.pos})`);
       }
@@ -233,10 +294,10 @@ function parseAst(tokens: Token[], allowedVars: Set<string>): AstNode {
         consume();
         const args: AstNode[] = [];
         if (peek()?.type !== "rparen") {
-          args.push(parseExpression());
+          args.push(parseExpression(depth + 1));
           while (peek()?.type === "comma") {
             consume();
-            args.push(parseExpression());
+            args.push(parseExpression(depth + 1));
           }
         }
         if (peek()?.type !== "rparen") {
@@ -264,7 +325,7 @@ function parseAst(tokens: Token[], allowedVars: Set<string>): AstNode {
     throw new Error(`Kutilmagan belgi: "${tok.value}" (pozitsiya ${tok.pos})`);
   }
 
-  const root = parseExpression();
+  const root = parseExpression(0);
   if (pos < tokens.length) {
     throw new Error(`Ortiqcha belgi: "${tokens[pos].value}" (pozitsiya ${tokens[pos].pos})`);
   }

@@ -1,6 +1,18 @@
 import { compileSafeFormula } from "./safeFormula";
+import {
+  erf,
+  mean,
+  normalCdf,
+  pearsonR,
+  stdev,
+  studentTInv,
+} from "./stats";
+
+export { erf, mean, normalCdf, pearsonR, stdev };
 
 export type UncertaintyMode = "abs" | "pct";
+export type CalcMode = "legacy" | "gum";
+export type CoverageProbability = 95 | 95.45;
 
 export interface Executor {
   cat: string;
@@ -17,6 +29,7 @@ export interface EquipmentItem {
   error: string;
   mode: UncertaintyMode;
   serialNumber?: string;
+  status?: string;
 }
 
 export interface VariableMeta {
@@ -36,6 +49,8 @@ export interface VariableMetaInput {
 export interface CorrelationPair {
   v1: string;
   v2: string;
+  r?: number | null; // manual correlation in gum mode (auto if null/undefined or auto flag)
+  auto?: boolean;
 }
 
 export interface GumCalculationInput {
@@ -49,6 +64,8 @@ export interface GumCalculationInput {
   normMin?: number | null;
   normMax?: number | null;
   precisionMode?: "auto" | number;
+  calcMode?: CalcMode;
+  coverageProbability?: CoverageProbability;
 }
 
 export interface GumVariableStats {
@@ -68,6 +85,7 @@ export interface GumCorrelationDetail {
   v2: string;
   r: number;
   term: number;
+  source: "auto" | "manual";
 }
 
 export interface GumDecisionResult {
@@ -82,6 +100,8 @@ export interface GumDecisionResult {
 export interface GumCalculationResult {
   resultSymbol: string;
   resultUnit: string;
+  calcMode: CalcMode;
+  coverageProbability: number;
   y: number;
   uC: number;
   veff: number;
@@ -93,6 +113,7 @@ export interface GumCalculationResult {
   correlationDetails: GumCorrelationDetail[];
   stats: Record<string, GumVariableStats>;
   decision: GumDecisionResult;
+  warnings: string[];
 }
 
 export const EXECUTOR_CATEGORIES = [
@@ -155,7 +176,7 @@ export const FORMULA_PRESETS: FormulaPreset[] = [
       { F: "94.5", l: "51", b: "49" },
       { F: "96.8", l: "49", b: "51" },
     ],
-    correlations: [{ v1: "l", v2: "b" }],
+    correlations: [{ v1: "l", v2: "b", auto: true }],
     normMin: "38.00",
     normMax: "50.00",
   },
@@ -262,55 +283,12 @@ export function fmt(num: number, dec = 4): string {
   return Number(num).toFixed(dec);
 }
 
-export function erf(x: number): number {
-  const sign = x >= 0 ? 1 : -1;
-  const ax = Math.abs(x);
-  const t = 1 / (1 + 0.3275911 * ax);
-  const y =
-    1 -
-    (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t +
-      0.254829592) *
-      t *
-      Math.exp(-ax * ax);
-  return sign * y;
-}
-
 export function normCdf(z: number): number {
-  return 0.5 * (1 + erf(z / Math.SQRT2));
+  return normalCdf(z);
 }
 
-export function mean(arr: number[]): number {
-  if (!arr.length) return NaN;
-  return arr.reduce((a, b) => a + b, 0) / arr.length;
-}
-
-export function stdev(arr: number[]): number {
-  if (arr.length < 2) return 0;
-  const m = mean(arr);
-  return Math.sqrt(arr.reduce((s, x) => s + (x - m) ** 2, 0) / (arr.length - 1));
-}
-
-export function pearsonR(x: number[], y: number[]): number {
-  const n = Math.min(x.length, y.length);
-  if (n < 2) return 0;
-  const xs = x.slice(0, n);
-  const ys = y.slice(0, n);
-  const mx = mean(xs);
-  const my = mean(ys);
-  let num = 0;
-  let dx2 = 0;
-  let dy2 = 0;
-  for (let i = 0; i < n; i++) {
-    const dx = xs[i] - mx;
-    const dy = ys[i] - my;
-    num += dx * dy;
-    dx2 += dx * dx;
-    dy2 += dy * dy;
-  }
-  return dx2 * dy2 === 0 ? 0 : num / Math.sqrt(dx2 * dy2);
-}
-
-export function getCoverageK(veff: number): number {
+/** Legacy coverage factor table (matches docs/noaniqlik_SLM.html identically). */
+export function getLegacyCoverageK(veff: number): number {
   if (!Number.isFinite(veff) || veff >= 20) return 2.0;
   if (veff < 1) return 1.65;
   const tbl: Array<[number, number]> = [
@@ -334,6 +312,26 @@ export function getCoverageK(veff: number): number {
   return 2.0;
 }
 
+/** Corrected GUM coverage factor using Student-t quantile (floored integer df). */
+export function getGumCoverageK(veff: number, probability: CoverageProbability = 95.45): number {
+  const twoTailUpper = 0.5 + probability / 200; // 0.975 or 0.97725
+  if (!Number.isFinite(veff) || veff >= 1e5) {
+    return probability === 95 ? 1.959964 : 2.0;
+  }
+  const df = Math.max(1, Math.floor(veff));
+  const tVal = studentTInv(twoTailUpper, df);
+  // Guard against overly small k when df is valid
+  return Math.max(probability === 95 ? 1.96 : 2.0, tVal);
+}
+
+export function getCoverageK(
+  veff: number,
+  mode: CalcMode = "legacy",
+  probability: CoverageProbability = 95.45
+): number {
+  return mode === "legacy" ? getLegacyCoverageK(veff) : getGumCoverageK(veff, probability);
+}
+
 export function getEffectiveDecimals(U: number, precisionMode: "auto" | number = "auto"): number {
   if (precisionMode !== "auto") {
     return Math.min(8, Math.max(0, Math.round(Number(precisionMode))));
@@ -354,6 +352,8 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
     normMin,
     normMax,
     precisionMode = "auto",
+    calcMode = "gum",
+    coverageProbability = 95.45,
   } = input;
 
   const cleanVars = variables.map((v) => v.trim()).filter(Boolean);
@@ -373,6 +373,7 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
 
   const stats: Record<string, GumVariableStats> = {};
   const valueSeries: Record<string, number[]> = {};
+  const warnings: string[] = [];
 
   for (const v of cleanVars) {
     const vals = rows.map((r) => Number(r[v])).filter((x) => Number.isFinite(x));
@@ -401,6 +402,9 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
       contribution: 0,
       unit: mMeta.unit || "",
     };
+    if (calcMode === "gum" && n < 3) {
+      warnings.push(`"${v}" uchun o‘lchashlar soni kam (n=${n}). O‘lchashlar sonini oshiring.`);
+    }
   }
 
   const meansVec = cleanVars.map((v) => stats[v].mean);
@@ -443,30 +447,54 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
     if (!stats[pair.v1] || !stats[pair.v2] || pair.v1 === pair.v2) continue;
     const s1 = stats[pair.v1];
     const s2 = stats[pair.v2];
-    const r = pearsonR(valueSeries[pair.v1], valueSeries[pair.v2]);
+    const useManual =
+      calcMode === "gum" &&
+      pair.auto !== true &&
+      typeof pair.r === "number" &&
+      Number.isFinite(pair.r);
+    const r = useManual
+      ? Math.max(-1, Math.min(1, pair.r as number))
+      : pearsonR(valueSeries[pair.v1], valueSeries[pair.v2]);
     const term = 2 * s1.ci * s1.uA * s2.ci * s2.uA * r;
     covSum += term;
     varSum += term;
-    correlationDetails.push({ v1: pair.v1, v2: pair.v2, r, term });
+    correlationDetails.push({
+      v1: pair.v1,
+      v2: pair.v2,
+      r,
+      term,
+      source: useManual ? "manual" : "auto",
+    });
+    if (calcMode === "gum" && !useManual && Math.min(s1.n, s2.n) <= 4) {
+      warnings.push(
+        `Korrelyatsiya r(${pair.v1},${pair.v2}) = ${fmt(r, 3)} kichik tanlovdan avtomatik hisoblandi — ishonchliligi past.`
+      );
+    }
   }
 
   const uC = Math.sqrt(Math.max(0, varSum));
   const veff = denomWS > 0 ? uC ** 4 / denomWS : Number.POSITIVE_INFINITY;
-  const k = getCoverageK(veff);
+  if (calcMode === "gum" && Number.isFinite(veff) && veff < 1) {
+    warnings.push(
+      `Erkinlik darajasi yetarli emas (ν_eff = ${fmt(veff, 2)} < 1). O‘lchashlar sonini oshiring.`
+    );
+  }
+  const effectiveProb = calcMode === "legacy" ? 95 : coverageProbability;
+  const k = getCoverageK(veff, calcMode, coverageProbability);
   const U = k * uC;
 
   const hasMin = typeof normMin === "number" && Number.isFinite(normMin);
   const hasMax = typeof normMax === "number" && Number.isFinite(normMax);
   const pFrom = hasMin
     ? uC > 0
-      ? (1 - normCdf((normMin - y) / uC)) * 100
+      ? (1 - normalCdf((normMin - y) / uC)) * 100
       : y >= normMin
         ? 100
         : 0
     : 100;
   const pTo = hasMax
     ? uC > 0
-      ? normCdf((normMax - y) / uC) * 100
+      ? normalCdf((normMax - y) / uC) * 100
       : y <= normMax
         ? 100
         : 0
@@ -479,6 +507,8 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
   return {
     resultSymbol,
     resultUnit,
+    calcMode,
+    coverageProbability: effectiveProb,
     y,
     uC,
     veff,
@@ -497,5 +527,6 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
       compliant,
       status: compliant ? "MUVOFIQ" : "NOMUVOFIQ",
     },
+    warnings,
   };
 }

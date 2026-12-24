@@ -1,6 +1,12 @@
 import crypto from "node:crypto";
 
-export type RoleType = "ADMIN" | "ENGINEER" | "REVIEWER" | "VIEWER";
+export type RoleType =
+  | "ADMIN"
+  | "METROLOGIST"
+  | "EXECUTOR"
+  | "ENGINEER"
+  | "REVIEWER"
+  | "VIEWER";
 
 export interface JwtPayload {
   sub: string;
@@ -12,8 +18,30 @@ export interface JwtPayload {
   exp: number;
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || "dev-change-me-uncertainty-platform-secret";
+const JWT_SECRET = process.env.JWT_SECRET || "dev-only-uncertainty-secret-change-in-env";
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+export function isAdmin(role?: string) {
+  return role === "ADMIN";
+}
+
+export function canReview(role?: string) {
+  return role === "ADMIN" || role === "METROLOGIST" || role === "REVIEWER";
+}
+
+export function canWrite(role?: string) {
+  return (
+    role === "ADMIN" ||
+    role === "METROLOGIST" ||
+    role === "EXECUTOR" ||
+    role === "ENGINEER" ||
+    role === "REVIEWER"
+  );
+}
+
+export function makeVerifyToken(): string {
+  return "vt_" + crypto.randomBytes(12).toString("hex");
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");

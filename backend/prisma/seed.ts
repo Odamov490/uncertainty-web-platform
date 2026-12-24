@@ -1,58 +1,31 @@
 import { PrismaClient, Role } from "@prisma/client";
 import { CATEGORY_RANK, FORMULA_PRESETS, calculateGum, parseNum } from "../../shared/src/index";
-import { hashPassword } from "../src/utils/auth";
+import { hashPassword, makeVerifyToken } from "../src/utils/auth";
 
 const prisma = new PrismaClient();
 
 async function main() {
-  const defaultPassword = process.env.SEED_DEFAULT_PASSWORD || "Lab2026!";
+  const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const adminPassword = (process.env.ADMIN_PASSWORD || "").trim();
+  const adminFullName = (process.env.ADMIN_FULLNAME || "Abdurashidov D.A.").trim();
 
-  const users: Array<{
-    email: string;
-    fullName: string;
-    category: string;
-    role: Role;
-  }> = [
-    {
-      email: "admin@s-lab.uz",
-      fullName: "Abdurashidov D.A.",
-      category: "Laboratoriya mudiri",
-      role: Role.ADMIN,
-    },
-    {
-      email: "reviewer@s-lab.uz",
-      fullName: "Karimov S.F.",
-      category: "Sektor boshlig‘i",
-      role: Role.REVIEWER,
-    },
-    {
-      email: "engineer@s-lab.uz",
-      fullName: "Alimov B.R.",
-      category: "Yetakchi mutaxassis",
-      role: Role.ENGINEER,
-    },
-    {
-      email: "viewer@s-lab.uz",
-      fullName: "Toshmatova N.K.",
-      category: "2-toifali muhandis",
-      role: Role.VIEWER,
-    },
-  ];
-
-  const userMap: Record<string, string> = {};
-  for (const u of users) {
-    const saved = await prisma.user.upsert({
-      where: { email: u.email },
-      update: { fullName: u.fullName, category: u.category, role: u.role },
+  let adminId: string | null = null;
+  if (adminEmail && adminPassword) {
+    const admin = await prisma.user.upsert({
+      where: { email: adminEmail },
+      update: { fullName: adminFullName, role: Role.ADMIN, isActive: true },
       create: {
-        email: u.email,
-        passwordHash: hashPassword(defaultPassword),
-        fullName: u.fullName,
-        category: u.category,
-        role: u.role,
+        email: adminEmail,
+        passwordHash: hashPassword(adminPassword),
+        fullName: adminFullName,
+        category: "Laboratoriya mudiri",
+        role: Role.ADMIN,
       },
     });
-    userMap[u.email] = saved.id;
+    adminId = admin.id;
+    console.log(`ADMIN user ensured: ${adminEmail}`);
+  } else {
+    console.log("Skipping ADMIN creation (set ADMIN_EMAIL and ADMIN_PASSWORD in .env to create).");
   }
 
   const equipmentSeed = [
@@ -69,7 +42,7 @@ async function main() {
   for (const eq of equipmentSeed) {
     await prisma.equipmentCatalog.upsert({
       where: { code: eq.code },
-      update: eq,
+      update: { param: eq.param, name: eq.name, range: eq.range, unit: eq.unit, error: eq.error, mode: eq.mode },
       create: eq,
     });
   }
@@ -115,7 +88,7 @@ async function main() {
     });
   }
 
-  // Seed one sample protocol based on GOST 15588-2014 if not already present
+  // Seed sample GOST 15588-2014 protocol if absent
   const existingProto = await prisma.protocol.findUnique({ where: { code: "SLM-2026-0001" } });
   if (!existingProto) {
     const p = FORMULA_PRESETS[0];
@@ -144,6 +117,8 @@ async function main() {
       normMin: parseNum(p.normMin),
       normMax: parseNum(p.normMax),
       precisionMode: "auto",
+      calcMode: "gum",
+      coverageProbability: 95.45,
     });
 
     await prisma.protocol.create({
@@ -160,13 +135,17 @@ async function main() {
         variablesJson: JSON.stringify(p.variables),
         metaJson: JSON.stringify(p.meta),
         equipmentJson: JSON.stringify(p.equipment),
+        equipmentSnapshotJson: JSON.stringify(p.equipment),
         correlationsJson: JSON.stringify(p.correlations),
         normMin: p.normMin,
         normMax: p.normMax,
         precisionMode: "auto",
+        calcMode: "gum",
+        coverageProbability: 95.45,
+        verifyToken: makeVerifyToken(),
         lastResultJson: JSON.stringify(lastResult),
-        createdById: userMap["engineer@s-lab.uz"],
-        updatedById: userMap["engineer@s-lab.uz"],
+        createdById: adminId,
+        updatedById: adminId,
         measurements: {
           create: p.rows.map((row, idx) => ({
             rowIndex: idx,
@@ -186,15 +165,6 @@ async function main() {
               rank: CATEGORY_RANK["Yetakchi mutaxassis"],
             },
           ],
-        },
-        auditLogs: {
-          create: {
-            userId: userMap["admin@s-lab.uz"],
-            action: "SEED_CREATE",
-            entityType: "Protocol",
-            entityId: "SLM-2026-0001",
-            detailsJson: JSON.stringify({ source: "prisma/seed.ts" }),
-          },
         },
       },
     });

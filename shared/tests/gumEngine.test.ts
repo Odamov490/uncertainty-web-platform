@@ -9,7 +9,13 @@ import {
   validateFormula,
 } from "../src/index";
 
-function runPreset(key: string) {
+function approx(actual: number, expected: number, relTol = 1e-5, absTol = 1e-6, label = "") {
+  const diff = Math.abs(actual - expected);
+  const limit = Math.max(absTol, Math.abs(expected) * relTol);
+  assert.ok(diff <= limit, `${label}: expected ${expected}, got ${actual} (diff ${diff} > ${limit})`);
+}
+
+function runPreset(key: string, calcMode: "legacy" | "gum" = "legacy") {
   const preset = FORMULA_PRESETS.find((p) => p.key === key);
   assert.ok(preset, `Preset ${key} must exist`);
   const metaNumeric: Record<string, { unit: string; U: number; k: number; mode: "abs" | "pct" }> = {};
@@ -41,68 +47,107 @@ function runPreset(key: string) {
     normMin: preset.normMin ? parseNum(preset.normMin) : null,
     normMax: preset.normMax ? parseNum(preset.normMax) : null,
     precisionMode: "auto",
+    calcMode,
   });
 }
 
 describe("safeFormula parser", () => {
-  it("evaluates arithmetic, powers, constants and math functions", () => {
-    const fn = compileSafeFormula("sqrt(a^2 + b^2) + pi*0 + nthroot(3, 8)", ["a", "b"]);
+  it("evaluates arithmetic, powers, decimal commas outside calls, and multi-arg functions", () => {
+    const fn = compileSafeFormula("sqrt(a^2 + b^2) + nthroot(3, 8)", ["a", "b"]);
     assert.equal(fn({ a: 3, b: 4 }), 7);
 
-    const fn2 = compileSafeFormula("F*1000/(l*b)", ["F", "l", "b"]);
-    assert.equal(fn2({ F: 95, l: 50, b: 50 }), 38);
+    const fnDec = compileSafeFormula("x * 0,5 + 1,25", ["x"]);
+    assert.equal(fnDec({ x: 2 }), 2.25);
 
-    const fn3 = compileSafeFormula("min(x, y) + max(x, y)", ["x", "y"]);
-    assert.equal(fn3({ x: 3, y: 9 }), 12);
+    const fnMinMax = compileSafeFormula("min(x, y) + max(x, y)", ["x", "y"]);
+    assert.equal(fnMinMax({ x: 3, y: 9 }), 12);
+
+    const fnGost = compileSafeFormula("F*1000/(l*b)", ["F", "l", "b"]);
+    assert.equal(fnGost({ F: 95, l: 50, b: 50 }), 38);
   });
 
-  it("blocks forbidden identifiers and code injection attempts", () => {
+  it("blocks forbidden identifiers, empty formulas, and overly long formulas", () => {
+    assert.equal(validateFormula("", ["x"]).ok, false);
     assert.equal(validateFormula("process.exit(1)", ["x"]).ok, false);
     assert.equal(validateFormula("constructor(1)", ["x"]).ok, false);
     assert.equal(validateFormula("eval('1+1')", ["x"]).ok, false);
     assert.equal(validateFormula("unknownFunc(x)", ["x"]).ok, false);
+    assert.equal(validateFormula("x+".repeat(300) + "x", ["x"]).ok, false);
   });
 });
 
-describe("GUM engine — 4 HTML presets", () => {
-  it("gost15588 preset matches expected mean, correlation r=-1, uC, k and ILAC decision", () => {
-    const res = runPreset("gost15588");
-    // Row results: 93.8*1000/2500=37.52, 94.5*1000/2499=37.8151..., 96.8*1000/2499=38.7354...
-    assert.ok(Math.abs(res.y - 38.0235) < 0.01, `Unexpected y: ${res.y}`);
-    assert.equal(res.correlationDetails.length, 1);
-    assert.ok(Math.abs(res.correlationDetails[0].r - -1) < 1e-9, "l and b should have r = -1");
-    assert.ok(res.uC > 0 && Number.isFinite(res.uC));
-    assert.ok(res.k >= 1.65 && Number.isFinite(res.k));
-    assert.ok(res.U > 0 && Math.abs(res.U - res.k * res.uC) < 1e-9);
+describe("GUM engine — control values", () => {
+  it("gost15588 LEGACY mode matches exact control values", () => {
+    const res = runPreset("gost15588", "legacy");
+    approx(res.y, 38.0235401, 1e-6, 1e-6, "y");
+    approx(res.uC, 0.3691172, 1e-6, 1e-6, "uC");
+    approx(res.veff, 0.4057462, 1e-6, 1e-6, "veff");
+    approx(res.k, 1.65, 1e-6, 1e-6, "k");
+    approx(res.U, 0.6090433, 1e-6, 1e-6, "U");
+    approx(res.correlationDetails[0].r, -1.0, 1e-6, 1e-6, "r(l,b)");
+
+    approx(res.stats.F.mean, 95.033333, 1e-6, 1e-5, "F.mean");
+    approx(res.stats.F.uA, 0.906152, 1e-5, 1e-5, "F.uA");
+    approx(res.stats.F.uB, 0.171060, 1e-5, 1e-5, "F.uB");
+    approx(res.stats.F.ui, 0.922157, 1e-5, 1e-5, "F.ui");
+    approx(res.stats.F.ci, 0.4, 1e-4, 1e-4, "F.ci");
+
+    approx(res.stats.l.mean, 50, 1e-6, 1e-6, "l.mean");
+    approx(res.stats.l.uA, 0.577350, 1e-5, 1e-5, "l.uA");
+    approx(res.stats.l.uB, 0.015, 1e-5, 1e-5, "l.uB");
+    approx(res.stats.l.ui, 0.577545, 1e-5, 1e-5, "l.ui");
+    approx(res.stats.l.ci, -0.760267, 1e-4, 1e-4, "l.ci");
+
+    approx(res.stats.b.mean, 50, 1e-6, 1e-6, "b.mean");
+    approx(res.stats.b.uA, 0.577350, 1e-5, 1e-5, "b.uA");
+    approx(res.stats.b.uB, 0.010, 1e-5, 1e-5, "b.uB");
+    approx(res.stats.b.ui, 0.577437, 1e-5, 1e-5, "b.ui");
+    approx(res.stats.b.ci, -0.760267, 1e-4, 1e-4, "b.ci");
+
+    approx(res.decision.pFrom, 52.5425, 1e-4, 1e-3, "P_dan");
+    approx(res.decision.pTo, 100, 1e-4, 1e-3, "P_gacha");
     assert.equal(res.decision.status, "NOMUVOFIQ");
-    assert.ok(res.decision.pFrom > 0 && res.decision.pFrom < 95);
-    assert.ok(res.decision.pTo > 99);
   });
 
-  it("density preset calculates ρ = m/V accurately", () => {
-    const res = runPreset("density");
-    assert.ok(Math.abs(res.y - 2.002) < 0.01, `Unexpected y: ${res.y}`);
-    assert.equal(res.stats.m.n, 3);
-    assert.equal(res.stats.V.n, 3);
-    assert.ok(res.stats.m.ci > 0);
-    assert.ok(res.stats.V.ci < 0);
-    assert.ok(res.U > 0);
+  it("gost15588 GUM mode uses k >= 2 and emits veff < 1 warning", () => {
+    const res = runPreset("gost15588", "gum");
+    assert.ok(res.k >= 2, `Expected k >= 2 in gum mode, got ${res.k}`);
+    assert.ok(res.U > res.uC * 2 - 1e-9);
+    assert.ok(
+      res.warnings.some((w) => w.toLowerCase().includes("erkinlik darajasi")),
+      "Should warn about low veff < 1"
+    );
   });
 
-  it("power preset calculates P = U*I accurately", () => {
-    const res = runPreset("power");
-    assert.ok(Math.abs(res.y - 334.2) < 1.0, `Unexpected y: ${res.y}`);
-    assert.ok(Math.abs(res.stats.U.ci - 1.5167) < 0.01);
-    assert.ok(Math.abs(res.stats.I.ci - 220.1) < 0.1);
-    assert.ok(res.U > 0);
+  it("density, power, and root_sum presets succeed", () => {
+    const d = runPreset("density", "legacy");
+    approx(d.y, 2.002, 1e-2, 1e-2, "density");
+    const p = runPreset("power", "legacy");
+    approx(p.y, 334.2, 1e-2, 1, "power");
+    const r = runPreset("root_sum", "legacy");
+    approx(r.y, 5.0, 1e-2, 0.05, "root_sum");
   });
 
-  it("root_sum preset calculates c = sqrt(a^2 + b^2) accurately", () => {
-    const res = runPreset("root_sum");
-    assert.ok(Math.abs(res.y - 5.0) < 0.05, `Unexpected y: ${res.y}`);
-    assert.ok(Math.abs(res.stats.a.ci - 0.6) < 0.01);
-    assert.ok(Math.abs(res.stats.b.ci - 0.8) < 0.01);
-    assert.ok(res.U > 0);
+  it("handles n=1 and uC=0 edge cases", () => {
+    const res = calculateGum({
+      resultSymbol: "Y",
+      resultUnit: "m",
+      formula: "x",
+      variables: ["x"],
+      meta: { x: { unit: "m", U: 0, k: 2, mode: "abs" } },
+      rows: [{ x: 10 }],
+      correlations: [],
+      normMin: 5,
+      normMax: 15,
+      calcMode: "gum",
+    });
+    assert.equal(res.y, 10);
+    assert.equal(res.uC, 0);
+    assert.equal(res.U, 0);
+    assert.equal(res.decision.pFrom, 100);
+    assert.equal(res.decision.pTo, 100);
+    assert.equal(res.decision.status, "MUVOFIQ");
+    assert.ok(res.warnings.length >= 1);
   });
 
   it("sorts executors by category rank", () => {

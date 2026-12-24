@@ -6,7 +6,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/backend/src/index.js",
-    "test": "tsx --test ../shared/tests/gumEngine.test.ts",
+    "test": "tsx --test ../shared/tests/gumEngine.test.ts ../shared/tests/verification.test.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy",
     "prisma:seed": "tsx prisma/seed.ts"
