@@ -7,16 +7,152 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-model Protocol {
+enum Role {
+  ADMIN
+  ENGINEER
+  REVIEWER
+  VIEWER
+}
+
+enum ProtocolStatus {
+  DRAFT
+  REVIEW
+  APPROVED
+  ARCHIVED
+}
+
+model User {
+  id           String     @id @default(cuid())
+  email        String     @unique
+  passwordHash String
+  fullName     String
+  category     String     @default("Yetakchi mutaxassis")
+  role         Role       @default(ENGINEER)
+  isActive     Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  createdProtocols  Protocol[] @relation("ProtocolCreatedBy")
+  updatedProtocols  Protocol[] @relation("ProtocolUpdatedBy")
+  reviewedProtocols Protocol[] @relation("ProtocolReviewedBy")
+  auditLogs         AuditLog[]
+}
+
+model EquipmentCatalog {
   id           String   @id @default(cuid())
-  date         String
-  product      String   @default("")
-  normStd      String   @default("")
-  methodStd    String   @default("")
-  resultSymbol String   @default("X")
-  resultUnit   String   @default("kPa")
-  formula      String   @default("F*1000/(l*b)")
-  payloadJson  String
+  code         String?  @unique
+  param        String
+  name         String
+  range        String   @default("")
+  unit         String   @default("")
+  error        String   @default("0")
+  mode         String   @default("abs")
+  serialNumber String   @default("")
+  notes        String   @default("")
+  isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+}
+
+model FormulaTemplate {
+  id                      String   @id @default(cuid())
+  key                     String   @unique
+  name                    String
+  description             String   @default("")
+  normStd                 String   @default("")
+  methodStd               String   @default("")
+  resultSymbol            String   @default("X")
+  resultUnit              String   @default("")
+  formula                 String
+  variablesJson           String
+  defaultMetaJson         String   @default("{}")
+  defaultEquipmentJson    String   @default("[]")
+  defaultRowsJson         String   @default("[]")
+  defaultCorrelationsJson String   @default("[]")
+  normMin                 String   @default("")
+  normMax                 String   @default("")
+  isSystem                Boolean  @default(false)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+}
+
+model Protocol {
+  id               String         @id @default(cuid())
+  code             String         @unique @default(cuid())
+  date             String
+  product          String         @default("")
+  normStd          String         @default("")
+  methodStd        String         @default("")
+  status           ProtocolStatus @default(DRAFT)
+  resultSymbol     String         @default("X")
+  resultUnit       String         @default("kPa")
+  formula          String         @default("F*1000/(l*b)")
+  variablesJson    String         @default("[\"F\",\"l\",\"b\"]")
+  metaJson         String         @default("{}")
+  equipmentJson    String         @default("[]")
+  correlationsJson String         @default("[]")
+  normMin          String         @default("")
+  normMax          String         @default("")
+  precisionMode    String         @default("auto")
+  verificationJson String?
+  lastResultJson   String?
+  payloadJson      String         @default("{}")
+  createdById      String?
+  updatedById      String?
+  reviewedById     String?
+  approvedAt       DateTime?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  createdBy    User?                 @relation("ProtocolCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy    User?                 @relation("ProtocolUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  reviewedBy   User?                 @relation("ProtocolReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  measurements ProtocolMeasurement[]
+  executors    ProtocolExecutor[]
+  auditLogs    AuditLog[]
+
+  @@index([status])
+  @@index([date])
+  @@index([createdById])
+}
+
+model ProtocolMeasurement {
+  id         String   @id @default(cuid())
+  protocolId String
+  rowIndex   Int
+  valuesJson String
+  protocol   Protocol @relation(fields: [protocolId], references: [id], onDelete: Cascade)
+
+  @@unique([protocolId, rowIndex])
+  @@index([protocolId])
+}
+
+model ProtocolExecutor {
+  id         String    @id @default(cuid())
+  protocolId String
+  category   String
+  name       String
+  rank       Int       @default(99)
+  signedAt   DateTime?
+  protocol   Protocol  @relation(fields: [protocolId], references: [id], onDelete: Cascade)
+
+  @@index([protocolId])
+}
+
+model AuditLog {
+  id          String    @id @default(cuid())
+  protocolId  String?
+  userId      String?
+  action      String
+  entityType  String
+  entityId    String
+  detailsJson String    @default("{}")
+  createdAt   DateTime  @default(now())
+
+  protocol Protocol? @relation(fields: [protocolId], references: [id], onDelete: SetNull)
+  user     User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([protocolId])
+  @@index([userId])
+  @@index([createdAt])
 }

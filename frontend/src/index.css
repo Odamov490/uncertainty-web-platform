@@ -3,6 +3,10 @@
 @tailwind utilities;
 
 @media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
   .no-print {
     display: none !important;
   }

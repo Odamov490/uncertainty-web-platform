@@ -1,10 +1,16 @@
+import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-const apiProxyTarget = process.env.VITE_API_PROXY_TARGET || "http://localhost:4000";
+const apiProxyTarget = process.env.VITE_API_PROXY_TARGET || "http://localhost:4010";
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      "@shared": path.resolve(__dirname, "../shared/src"),
+    },
+  },
   server: {
     host: true,
     port: 5173,
@@ -19,7 +25,7 @@ export default defineConfig({
   },
   preview: {
     host: true,
-    port: 5173,
+    port: 4173,
     allowedHosts: true,
     proxy: {
       "/api": {
