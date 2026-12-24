@@ -1,6 +1,18 @@
 import { VerificationPayload } from "../types/platform";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:4000/api";
+const API_URL = (import.meta.env.VITE_API_URL || "/api").replace(/\/+$/, "");
+
+async function parseApiResponse(res: Response, fallbackError: string) {
+  const contentType = res.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) {
+    throw new Error(`${fallbackError} (HTTP ${res.status})`);
+  }
+  const json = await res.json();
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error || fallbackError);
+  }
+  return json.data;
+}
 
 export async function calculateGumApi(payload: unknown) {
   const res = await fetch(`${API_URL}/calc/gum`, {
@@ -8,9 +20,7 @@ export async function calculateGumApi(payload: unknown) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const json = await res.json();
-  if (!res.ok || !json.ok) throw new Error(json.error || "GUM hisoblash xatosi");
-  return json.data;
+  return parseApiResponse(res, "GUM hisoblash xatosi");
 }
 
 export async function calculateVerificationApi(payload: VerificationPayload) {
@@ -19,16 +29,12 @@ export async function calculateVerificationApi(payload: VerificationPayload) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const json = await res.json();
-  if (!res.ok || !json.ok) throw new Error(json.error || "Verifikatsiya xatosi");
-  return json.data;
+  return parseApiResponse(res, "Verifikatsiya xatosi");
 }
 
 export async function listProtocolsApi() {
   const res = await fetch(`${API_URL}/protocols`);
-  const json = await res.json();
-  if (!res.ok || !json.ok) throw new Error(json.error || "Bayonnomalarni yuklashda xato");
-  return json.data;
+  return parseApiResponse(res, "Bayonnomalarni yuklashda xato");
 }
 
 export async function saveProtocolApi(payload: unknown) {
@@ -37,7 +43,5 @@ export async function saveProtocolApi(payload: unknown) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const json = await res.json();
-  if (!res.ok || !json.ok) throw new Error(json.error || "Saqlashda xato");
-  return json.data;
+  return parseApiResponse(res, "Saqlashda xato");
 }
