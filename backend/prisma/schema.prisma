@@ -1,0 +1,22 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Protocol {
+  id           String   @id @default(cuid())
+  date         String
+  product      String   @default("")
+  normStd      String   @default("")
+  methodStd    String   @default("")
+  resultSymbol String   @default("X")
+  resultUnit   String   @default("kPa")
+  formula      String   @default("F*1000/(l*b)")
+  payloadJson  String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
