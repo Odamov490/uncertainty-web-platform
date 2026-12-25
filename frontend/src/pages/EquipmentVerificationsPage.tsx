@@ -87,7 +87,7 @@ export function EquipmentVerificationsPage() {
 
   const handleSave = async () => {
     if (!selectedEquipmentId) return setError("Uskunani tanlang");
-    const calc = calculateNow();
+    const calc: any = calculateNow();
     if (!calc) return;
     const conclusion =
       type === "MULTIPOINT"

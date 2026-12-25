@@ -16,8 +16,8 @@ export type {
   VariableMetaInput,
 };
 
-export type Role = "ADMIN" | "ENGINEER" | "REVIEWER" | "VIEWER";
-export type ProtocolStatus = "DRAFT" | "REVIEW" | "APPROVED" | "ARCHIVED";
+export type Role = "ADMIN" | "METROLOGIST" | "EXECUTOR" | "ENGINEER" | "REVIEWER" | "VIEWER";
+export type ProtocolStatus = "DRAFT" | "REVIEW" | "APPROVED" | "ARCHIVED" | "CANCELLED";
 
 export interface AuthUser {
   id: string;
@@ -109,6 +109,10 @@ export interface ProtocolFull {
   normMin: string;
   normMax: string;
   precisionMode: string;
+  calcMode?: string;
+  coverageProbability?: number;
+  version?: number;
+  verifyToken?: string | null;
   lastResult: GumCalculationResult | null;
   createdBy: { id: string; fullName: string; email: string; role: Role } | null;
   updatedBy: { id: string; fullName: string; email: string; role: Role } | null;

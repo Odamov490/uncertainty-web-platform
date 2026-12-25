@@ -35,6 +35,7 @@ const STATUS_BADGE: Record<ProtocolStatus, string> = {
   REVIEW: "bg-amber-100 text-amber-800 border-amber-300",
   APPROVED: "bg-emerald-100 text-emerald-800 border-emerald-300",
   ARCHIVED: "bg-slate-200 text-slate-600 border-slate-400",
+  CANCELLED: "bg-rose-100 text-rose-700 border-rose-300",
 };
 
 function renderPrettyMathParts(sym: string, formula: string): React.ReactNode {
