@@ -11,6 +11,8 @@ import {
   sortExecutors,
   validateFormula,
 } from "@shared/index";
+import { QrCodeBox } from "../components/QrCodeBox";
+import { exportProtocolToXlsx } from "../utils/exportXlsx";
 import { useAuth } from "../context/AuthContext";
 import {
   changeProtocolStatusApi,
@@ -126,6 +128,9 @@ export function ProtocolWorkspacePage() {
 
   // 04 Precision & Tooltip
   const [precisionMode, setPrecisionMode] = useState<string>("auto");
+  const [calcMode, setCalcMode] = useState<"gum" | "legacy">(
+    () => (localStorage.getItem("slm_calc_mode") === "legacy" ? "legacy" : "gum")
+  );
   const [calcError, setCalcError] = useState("");
   const [calcResult, setCalcResult] = useState<GumCalculationResult | null>(null);
   const [tooltip, setTooltip] = useState<{ html: string; x: number; y: number } | null>(null);
@@ -248,6 +253,7 @@ export function ProtocolWorkspacePage() {
           normMin: Number.isFinite(minV as number) ? minV : null,
           normMax: Number.isFinite(maxV as number) ? maxV : null,
           precisionMode: usePrec === "auto" ? "auto" : Number(usePrec),
+          calcMode,
         });
         setCalcError("");
         setCalcResult(res);
@@ -257,7 +263,7 @@ export function ProtocolWorkspacePage() {
         return null;
       }
     },
-    [variables, meta, rows, correlations, formula, resultSymbol, resultUnit, normMin, normMax, precisionMode]
+    [variables, meta, rows, correlations, formula, resultSymbol, resultUnit, normMin, normMax, precisionMode, calcMode]
   );
 
   // Recalculate whenever inputs change
@@ -701,6 +707,13 @@ export function ProtocolWorkspacePage() {
                 Nusxalash
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => protocol && exportProtocolToXlsx(protocol, calcResult)}
+              className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-semibold hover:bg-emerald-100"
+            >
+              Excel (.xlsx)
+            </button>
             <button
               type="button"
               onClick={handleServerPdf}
@@ -1269,6 +1282,15 @@ export function ProtocolWorkspacePage() {
                   Hisoblash natijalari (ISO/IEC Guide 98-3)
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
+                  <select
+                    value={calcMode}
+                    onChange={(e) => setCalcMode(e.target.value as "gum" | "legacy")}
+                    className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-300 text-xs font-semibold"
+                    title="Hisoblash rejimi"
+                  >
+                    <option value="gum">GUM (Student-t)</option>
+                    <option value="legacy">SLM HTML (Legacy)</option>
+                  </select>
                   <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-lg px-2 py-0.5 text-xs">
                     <span className="text-slate-500">Aniqlik:</span>
                     <button type="button" onClick={() => stepDecimals(-1)} className="px-1.5 font-bold">−</button>
@@ -1293,6 +1315,13 @@ export function ProtocolWorkspacePage() {
                 {calcError && (
                   <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
                     {calcError}
+                  </div>
+                )}
+                {calcResult && calcResult.warnings && calcResult.warnings.length > 0 && (
+                  <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold space-y-0.5">
+                    {calcResult.warnings.map((w, idx) => (
+                      <div key={idx}>⚠ {w}</div>
+                    ))}
                   </div>
                 )}
                 {calcResult && (
@@ -1516,14 +1545,19 @@ export function ProtocolWorkspacePage() {
             <span>{fmt(calcResult.y, dec)} ± {fmt(calcResult.U, dec)} {calcResult.resultUnit}</span>
           </div>
         )}
-        <div className="space-y-2 pt-4">
-          <div className="font-bold uppercase">Imzolar:</div>
-          {sortedExecutors.map((ex, i) => (
-            <div key={i} className="flex justify-between border-b border-dashed border-slate-500 pb-1">
-              <span>{i + 1}. {ex.cat} — {ex.name}</span>
-              <span>Imzo: _______________</span>
-            </div>
-          ))}
+        <div className="flex items-end justify-between gap-4 pt-4">
+          <div className="flex-1 space-y-2">
+            <div className="font-bold uppercase">Imzolar:</div>
+            {sortedExecutors.map((ex, i) => (
+              <div key={i} className="flex justify-between border-b border-dashed border-slate-500 pb-1">
+                <span>{i + 1}. {ex.cat} — {ex.name}</span>
+                <span>Imzo: _______________</span>
+              </div>
+            ))}
+          </div>
+          {protocol.verifyToken && (
+            <QrCodeBox token={protocol.verifyToken} size={84} label={protocol.code} />
+          )}
         </div>
       </section>
 
