@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
+  CoverageDistribution,
   EXECUTOR_CATEGORIES,
   FORMULA_PRESETS,
   GumCalculationResult,
+  TABLE_G1_NORMAL,
+  TABLE_G1_RECTANGULAR,
   calculateGum,
   fmt,
   getEffectiveDecimals,
@@ -128,8 +131,11 @@ export function ProtocolWorkspacePage() {
 
   // 04 Precision & Tooltip
   const [precisionMode, setPrecisionMode] = useState<string>("auto");
-  const [calcMode, setCalcMode] = useState<"gum" | "legacy">(
-    () => (localStorage.getItem("slm_calc_mode") === "legacy" ? "legacy" : "gum")
+  const [coverageDistribution, setCoverageDistribution] = useState<CoverageDistribution>(
+    () => (localStorage.getItem("slm_coverage_dist") === "rectangular" ? "rectangular" : "normal")
+  );
+  const [coverageProbability, setCoverageProbability] = useState<number>(
+    () => Number(localStorage.getItem("slm_coverage_prob")) || 95.45
   );
   const [calcError, setCalcError] = useState("");
   const [calcResult, setCalcResult] = useState<GumCalculationResult | null>(null);
@@ -253,7 +259,9 @@ export function ProtocolWorkspacePage() {
           normMin: Number.isFinite(minV as number) ? minV : null,
           normMax: Number.isFinite(maxV as number) ? maxV : null,
           precisionMode: usePrec === "auto" ? "auto" : Number(usePrec),
-          calcMode,
+          calcMode: "gum",
+          coverageDistribution,
+          coverageProbability,
         });
         setCalcError("");
         setCalcResult(res);
@@ -263,7 +271,7 @@ export function ProtocolWorkspacePage() {
         return null;
       }
     },
-    [variables, meta, rows, correlations, formula, resultSymbol, resultUnit, normMin, normMax, precisionMode, calcMode]
+    [variables, meta, rows, correlations, formula, resultSymbol, resultUnit, normMin, normMax, precisionMode, coverageDistribution, coverageProbability]
   );
 
   // Recalculate whenever inputs change
@@ -1283,13 +1291,29 @@ export function ProtocolWorkspacePage() {
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <select
-                    value={calcMode}
-                    onChange={(e) => setCalcMode(e.target.value as "gum" | "legacy")}
+                    value={`${coverageDistribution}:${coverageProbability}`}
+                    onChange={(e) => {
+                      const [dist, pStr] = e.target.value.split(":");
+                      setCoverageDistribution(dist as CoverageDistribution);
+                      setCoverageProbability(Number(pStr));
+                    }}
                     className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-300 text-xs font-semibold"
-                    title="Hisoblash rejimi"
+                    title="Qamrov koeffitsienti k (G.1-jadval)"
                   >
-                    <option value="gum">GUM (Student-t)</option>
-                    <option value="legacy">SLM HTML (Legacy)</option>
+                    <optgroup label="Normal taqsimot (G.1-jadval)">
+                      {TABLE_G1_NORMAL.map((row) => (
+                        <option key={`n-${row.p}`} value={`normal:${row.p}`}>
+                          Normal {row.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="To‘g‘ri burchakli (G.1 izoh)">
+                      {TABLE_G1_RECTANGULAR.map((row) => (
+                        <option key={`r-${row.p}`} value={`rectangular:${row.p}`}>
+                          To‘g‘ri b. {row.label}
+                        </option>
+                      ))}
+                    </optgroup>
                   </select>
                   <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-lg px-2 py-0.5 text-xs">
                     <span className="text-slate-500">Aniqlik:</span>
@@ -1343,7 +1367,9 @@ export function ProtocolWorkspacePage() {
                         <div className="font-mono font-bold text-sm mt-0.5">{Number.isFinite(calcResult.veff) ? fmt(calcResult.veff, 2) : "∞"}</div>
                       </div>
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="text-[11px] uppercase text-slate-500">Qamrov k (P=95%)</div>
+                        <div className="text-[11px] uppercase text-slate-500">
+                          Qamrov k (P={calcResult.coverageProbability}%)
+                        </div>
                         <div className="font-mono font-bold text-sm mt-0.5">{fmt(calcResult.k, 2)}</div>
                       </div>
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">

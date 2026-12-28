@@ -109,14 +109,45 @@ describe("GUM engine — control values", () => {
     assert.equal(res.decision.status, "NOMUVOFIQ");
   });
 
-  it("gost15588 GUM mode uses k >= 2 and emits veff < 1 warning", () => {
-    const res = runPreset("gost15588", "gum");
-    assert.ok(res.k >= 2, `Expected k >= 2 in gum mode, got ${res.k}`);
-    assert.ok(res.U > res.uC * 2 - 1e-9);
+  it("gost15588 Table G.1 normal and rectangular coverage factors work accurately", () => {
+    const resNormal9545 = runPreset("gost15588", "gum");
+    assert.equal(resNormal9545.k, 2);
+    approx(resNormal9545.U, 2 * resNormal9545.uC, 1e-6, 1e-6, "U normal 95.45%");
     assert.ok(
-      res.warnings.some((w) => w.toLowerCase().includes("erkinlik darajasi")),
+      resNormal9545.warnings.some((w) => w.toLowerCase().includes("erkinlik darajasi")),
       "Should warn about low veff < 1"
     );
+
+    const p = FORMULA_PRESETS[0];
+    const metaNumeric = Object.fromEntries(
+      p.variables.map((v) => [
+        v,
+        {
+          unit: p.meta[v].unit,
+          U: parseNum(p.meta[v].U) || 0,
+          k: parseNum(p.meta[v].k) || 2,
+          mode: p.meta[v].mode,
+        },
+      ])
+    );
+    const rowsNumeric = p.rows.map((r) =>
+      Object.fromEntries(p.variables.map((v) => [v, parseNum(r[v])]))
+    );
+    const resRect95 = calculateGum({
+      resultSymbol: p.resultSymbol,
+      resultUnit: p.resultUnit,
+      formula: p.formula,
+      variables: p.variables,
+      meta: metaNumeric,
+      rows: rowsNumeric,
+      correlations: p.correlations,
+      normMin: parseNum(p.normMin),
+      normMax: parseNum(p.normMax),
+      coverageDistribution: "rectangular",
+      coverageProbability: 95,
+    });
+    assert.equal(resRect95.k, 1.65);
+    approx(resRect95.U, 0.6090433, 1e-6, 1e-6, "U rectangular 95%");
   });
 
   it("density, power, and root_sum presets succeed", () => {

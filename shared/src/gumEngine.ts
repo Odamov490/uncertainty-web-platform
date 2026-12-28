@@ -12,7 +12,24 @@ export { erf, mean, normalCdf, pearsonR, stdev };
 
 export type UncertaintyMode = "abs" | "pct";
 export type CalcMode = "legacy" | "gum";
-export type CoverageProbability = 95 | 95.45;
+export type CoverageDistribution = "normal" | "rectangular";
+export type CoverageProbability = 57.74 | 68.27 | 90 | 95 | 95.45 | 99 | 99.73 | 100;
+
+export const TABLE_G1_NORMAL: Array<{ p: number; k: number; label: string }> = [
+  { p: 68.27, k: 1, label: "68,27% → k = 1" },
+  { p: 90, k: 1.645, label: "90% → k = 1,645" },
+  { p: 95, k: 1.96, label: "95% → k = 1,960" },
+  { p: 95.45, k: 2, label: "95,45% → k = 2" },
+  { p: 99, k: 2.576, label: "99% → k = 2,576" },
+  { p: 99.73, k: 3, label: "99,73% → k = 3" },
+];
+
+export const TABLE_G1_RECTANGULAR: Array<{ p: number; k: number; label: string }> = [
+  { p: 57.74, k: 1, label: "57,74% → k = 1" },
+  { p: 95, k: 1.65, label: "95% → k = 1,65" },
+  { p: 99, k: 1.71, label: "99% → k = 1,71" },
+  { p: 100, k: Math.SQRT2 === 0 ? 1.732 : Math.sqrt(3), label: "100% → k = 1,732 (√3)" },
+];
 
 export interface Executor {
   cat: string;
@@ -65,7 +82,8 @@ export interface GumCalculationInput {
   normMax?: number | null;
   precisionMode?: "auto" | number;
   calcMode?: CalcMode;
-  coverageProbability?: CoverageProbability;
+  coverageProbability?: number;
+  coverageDistribution?: CoverageDistribution;
 }
 
 export interface GumVariableStats {
@@ -101,6 +119,7 @@ export interface GumCalculationResult {
   resultSymbol: string;
   resultUnit: string;
   calcMode: CalcMode;
+  coverageDistribution: CoverageDistribution;
   coverageProbability: number;
   y: number;
   uC: number;
@@ -312,24 +331,36 @@ export function getLegacyCoverageK(veff: number): number {
   return 2.0;
 }
 
-/** Corrected GUM coverage factor using Student-t quantile (floored integer df). */
-export function getGumCoverageK(veff: number, probability: CoverageProbability = 95.45): number {
-  const twoTailUpper = 0.5 + probability / 200; // 0.975 or 0.97725
+/** Coverage factor k directly from ISO/IEC Guide 98-3 Table G.1 & Note. */
+export function getCoverageKFromG1(
+  distribution: CoverageDistribution = "normal",
+  probability = 95.45
+): number {
+  const table = distribution === "rectangular" ? TABLE_G1_RECTANGULAR : TABLE_G1_NORMAL;
+  const exact = table.find((row) => Math.abs(row.p - probability) < 0.05);
+  if (exact) return exact.k;
+  return distribution === "rectangular" ? 1.65 : 2.0;
+}
+
+/** Corrected GUM coverage factor using Student-t quantile (kept for verification helpers). */
+export function getGumCoverageK(veff: number, probability: number = 95.45): number {
+  const twoTailUpper = 0.5 + probability / 200;
   if (!Number.isFinite(veff) || veff >= 1e5) {
     return probability === 95 ? 1.959964 : 2.0;
   }
   const df = Math.max(1, Math.floor(veff));
   const tVal = studentTInv(twoTailUpper, df);
-  // Guard against overly small k when df is valid
   return Math.max(probability === 95 ? 1.96 : 2.0, tVal);
 }
 
 export function getCoverageK(
   veff: number,
-  mode: CalcMode = "legacy",
-  probability: CoverageProbability = 95.45
+  mode: CalcMode = "gum",
+  probability: number = 95.45,
+  distribution: CoverageDistribution = "normal"
 ): number {
-  return mode === "legacy" ? getLegacyCoverageK(veff) : getGumCoverageK(veff, probability);
+  if (mode === "legacy") return getLegacyCoverageK(veff);
+  return getCoverageKFromG1(distribution, probability);
 }
 
 export function getEffectiveDecimals(U: number, precisionMode: "auto" | number = "auto"): number {
@@ -354,6 +385,7 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
     precisionMode = "auto",
     calcMode = "gum",
     coverageProbability = 95.45,
+    coverageDistribution = "normal",
   } = input;
 
   const cleanVars = variables.map((v) => v.trim()).filter(Boolean);
@@ -480,7 +512,7 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
     );
   }
   const effectiveProb = calcMode === "legacy" ? 95 : coverageProbability;
-  const k = getCoverageK(veff, calcMode, coverageProbability);
+  const k = getCoverageK(veff, calcMode, coverageProbability, coverageDistribution);
   const U = k * uC;
 
   const hasMin = typeof normMin === "number" && Number.isFinite(normMin);
@@ -508,6 +540,7 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
     resultSymbol,
     resultUnit,
     calcMode,
+    coverageDistribution,
     coverageProbability: effectiveProb,
     y,
     uC,
