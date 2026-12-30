@@ -3,6 +3,7 @@ import {
   erf,
   mean,
   normalCdf,
+  normalInv,
   pearsonR,
   stdev,
   studentTInv,
@@ -12,6 +13,8 @@ export { erf, mean, normalCdf, pearsonR, stdev };
 
 export type UncertaintyMode = "abs" | "pct";
 export type CalcMode = "legacy" | "gum";
+/** How "gum" mode gets k: Student-t from ν_eff, or the fixed Table G.1 value. */
+export type CoverageMethod = "student_t" | "table_g1";
 export type CoverageDistribution = "normal" | "rectangular";
 export type CoverageProbability = 57.74 | 68.27 | 90 | 95 | 95.45 | 99 | 99.73 | 100;
 
@@ -28,7 +31,7 @@ export const TABLE_G1_RECTANGULAR: Array<{ p: number; k: number; label: string }
   { p: 57.74, k: 1, label: "57,74% → k = 1" },
   { p: 95, k: 1.65, label: "95% → k = 1,65" },
   { p: 99, k: 1.71, label: "99% → k = 1,71" },
-  { p: 100, k: Math.SQRT2 === 0 ? 1.732 : Math.sqrt(3), label: "100% → k = 1,732 (√3)" },
+  { p: 100, k: Math.sqrt(3), label: "100% → k = 1,732 (√3)" },
 ];
 
 export interface Executor {
@@ -66,7 +69,9 @@ export interface VariableMetaInput {
 export interface CorrelationPair {
   v1: string;
   v2: string;
-  r?: number | null; // manual correlation in gum mode (auto if null/undefined or auto flag)
+  /** Manual coefficient for "gum" mode. */
+  r?: number | null;
+  /** Estimate r from the readings instead ("legacy" mode always does). */
   auto?: boolean;
 }
 
@@ -82,6 +87,7 @@ export interface GumCalculationInput {
   normMax?: number | null;
   precisionMode?: "auto" | number;
   calcMode?: CalcMode;
+  coverageMethod?: CoverageMethod;
   coverageProbability?: number;
   coverageDistribution?: CoverageDistribution;
 }
@@ -119,6 +125,7 @@ export interface GumCalculationResult {
   resultSymbol: string;
   resultUnit: string;
   calcMode: CalcMode;
+  coverageMethod: CoverageMethod | "legacy";
   coverageDistribution: CoverageDistribution;
   coverageProbability: number;
   y: number;
@@ -342,25 +349,24 @@ export function getCoverageKFromG1(
   return distribution === "rectangular" ? 1.65 : 2.0;
 }
 
-/** Corrected GUM coverage factor using Student-t quantile (kept for verification helpers). */
-export function getGumCoverageK(veff: number, probability: number = 95.45): number {
-  const twoTailUpper = 0.5 + probability / 200;
-  if (!Number.isFinite(veff) || veff >= 1e5) {
-    return probability === 95 ? 1.959964 : 2.0;
-  }
-  const df = Math.max(1, Math.floor(veff));
-  const tVal = studentTInv(twoTailUpper, df);
-  return Math.max(probability === 95 ? 1.96 : 2.0, tVal);
+/** Student-t coverage factor (GUM G.4): ν_eff is truncated to the next lower integer, at least 1. */
+export function getGumCoverageK(veff: number, probability = 95.45): number {
+  const upper = 0.5 + probability / 200;
+  if (!Number.isFinite(veff)) return normalInv(upper);
+  return studentTInv(upper, Math.max(1, Math.floor(veff)));
 }
 
 export function getCoverageK(
   veff: number,
   mode: CalcMode = "gum",
-  probability: number = 95.45,
-  distribution: CoverageDistribution = "normal"
+  probability = 95.45,
+  distribution: CoverageDistribution = "normal",
+  method: CoverageMethod = "student_t"
 ): number {
   if (mode === "legacy") return getLegacyCoverageK(veff);
-  return getCoverageKFromG1(distribution, probability);
+  return method === "table_g1"
+    ? getCoverageKFromG1(distribution, probability)
+    : getGumCoverageK(veff, probability);
 }
 
 export function getEffectiveDecimals(U: number, precisionMode: "auto" | number = "auto"): number {
@@ -384,6 +390,7 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
     normMax,
     precisionMode = "auto",
     calcMode = "gum",
+    coverageMethod = "student_t",
     coverageProbability = 95.45,
     coverageDistribution = "normal",
   } = input;
@@ -479,14 +486,16 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
     if (!stats[pair.v1] || !stats[pair.v2] || pair.v1 === pair.v2) continue;
     const s1 = stats[pair.v1];
     const s2 = stats[pair.v2];
-    const useManual =
-      calcMode === "gum" &&
-      pair.auto !== true &&
-      typeof pair.r === "number" &&
-      Number.isFinite(pair.r);
-    const r = useManual
-      ? Math.max(-1, Math.min(1, pair.r as number))
-      : pearsonR(valueSeries[pair.v1], valueSeries[pair.v2]);
+    const auto = calcMode === "legacy" || pair.auto === true;
+    const manual = typeof pair.r === "number" && Number.isFinite(pair.r) ? pair.r : null;
+    const r = auto
+      ? pearsonR(valueSeries[pair.v1], valueSeries[pair.v2])
+      : Math.max(-1, Math.min(1, manual ?? 0));
+    if (!auto && manual === null) {
+      warnings.push(
+        `r(${pair.v1},${pair.v2}) kiritilmagan, 0 deb olindi. Qiymatini kiriting yoki avto-hisoblashni yoqing.`
+      );
+    }
     const term = 2 * s1.ci * s1.uA * s2.ci * s2.uA * r;
     covSum += term;
     varSum += term;
@@ -495,9 +504,9 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
       v2: pair.v2,
       r,
       term,
-      source: useManual ? "manual" : "auto",
+      source: auto ? "auto" : "manual",
     });
-    if (calcMode === "gum" && !useManual && Math.min(s1.n, s2.n) <= 4) {
+    if (calcMode === "gum" && auto && Math.min(s1.n, s2.n) < 10) {
       warnings.push(
         `Korrelyatsiya r(${pair.v1},${pair.v2}) = ${fmt(r, 3)} kichik tanlovdan avtomatik hisoblandi — ishonchliligi past.`
       );
@@ -512,7 +521,7 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
     );
   }
   const effectiveProb = calcMode === "legacy" ? 95 : coverageProbability;
-  const k = getCoverageK(veff, calcMode, coverageProbability, coverageDistribution);
+  const k = getCoverageK(veff, calcMode, coverageProbability, coverageDistribution, coverageMethod);
   const U = k * uC;
 
   const hasMin = typeof normMin === "number" && Number.isFinite(normMin);
@@ -540,6 +549,7 @@ export function calculateGum(input: GumCalculationInput): GumCalculationResult {
     resultSymbol,
     resultUnit,
     calcMode,
+    coverageMethod: calcMode === "legacy" ? "legacy" : coverageMethod,
     coverageDistribution,
     coverageProbability: effectiveProb,
     y,

@@ -47,6 +47,8 @@ const sessionInclude = {
       name: true,
       accreditationNo: true,
       status: true,
+      calcMode: true,
+      coverageMethod: true,
       coverageDistribution: true,
       coverageProbability: true,
     },

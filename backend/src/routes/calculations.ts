@@ -44,6 +44,7 @@ const gumSchema = z.object({
   normMax: z.number().nullable().optional(),
   precisionMode: z.union([z.literal("auto"), z.number().min(0).max(8)]).optional(),
   calcMode: z.enum(["legacy", "gum"]).optional(),
+  coverageMethod: z.enum(["student_t", "table_g1"]).optional(),
   coverageProbability: z.number().min(50).max(100).optional(),
   coverageDistribution: z.enum(["normal", "rectangular"]).optional(),
 });

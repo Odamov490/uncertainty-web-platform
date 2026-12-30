@@ -116,7 +116,8 @@ export function calcEquipmentMultipoint(
         ? "YAROQSIZ"
         : "SHARTLI";
 
-  return { rule, points: results, passedCount, totalCount: results.length, conclusion };
+  const failedNominals = results.filter((r) => !r.compliant).map((r) => r.nominal);
+  return { rule, points: results, passedCount, totalCount: results.length, failedNominals, conclusion };
 }
 
 export interface GuardBandCheckResult {
@@ -310,6 +311,7 @@ export function calcRepeatability(input: {
     rsdPass,
     compliant,
     status: compliant ? "MUVOFIQ" : "MUVOFIQ_EMAS",
+    warning: n < 6 ? `O‘lchashlar soni n = ${n}: kamida 6 ta, tavsiya 10 ta` : null,
   };
 }
 
@@ -402,6 +404,7 @@ export function calcLinearity(input: {
     rPass,
     compliant,
     status: compliant ? "MUVOFIQ" : "MUVOFIQ_EMAS",
+    warning: reg.n < 5 ? `Nuqtalar soni ${reg.n}: chiziqlilik uchun kamida 5 ta kerak` : null,
   };
 }
 
@@ -445,7 +448,7 @@ export function calcLodLoq(input: {
 export function calcValidationUncertainty(input: {
   uRwPct?: number | null; // intermediate precision or repeatability RSD%
   biasPct?: number | null; // relative bias %
-  biasSePct?: number | null; // s_bias/√n, %
+  biasSePct?: number | null; // optional s_bias/√n, % (ISO 11352, single reference material)
   uRefPct?: number | null; // relative reference uncertainty %
   nominalValue?: number | null;
   k?: number;

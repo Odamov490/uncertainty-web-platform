@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { TABLE_G1_NORMAL, TABLE_G1_RECTANGULAR } from "@shared/index";
+import { CalcRuleSelect } from "../components/CalcRuleSelect";
 import { Alert, Card, Field, Page, btn, inputClass } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { getLaboratoryApi, updateLaboratoryApi } from "../services/api";
@@ -39,7 +39,7 @@ export function LaboratoryPage() {
     setMsg("");
     try {
       const payload = Object.fromEntries(
-        [...FIELDS.map(([k]) => k), "scope", "accreditedUntil", "coverageDistribution", "coverageProbability"].map((k) => [k, lab[k]])
+        [...FIELDS.map(([k]) => k), "scope", "accreditedUntil", "calcMode", "coverageMethod", "coverageDistribution", "coverageProbability"].map((k) => [k, lab[k]])
       );
       await updateLaboratoryApi(payload);
       await refresh();
@@ -85,24 +85,16 @@ export function LaboratoryPage() {
               </Field>
             </div>
           </Card>
-          <Card title="Yangi bayonnomalar uchun qamrov koeffitsienti">
-            <Field label="Taqsimot, ehtimollik va k (ISO/IEC Guide 98-3, G.1-jadval)" className="max-w-md">
-              <select
-                value={`${lab.coverageDistribution}:${lab.coverageProbability}`}
-                onChange={(e) => {
-                  const [d, p] = e.target.value.split(":");
+          <Card title="Yangi bayonnomalar uchun hisoblash rejimi">
+            <Field label="Qamrov koeffitsienti k qanday olinadi" className="max-w-md">
+              <CalcRuleSelect
+                rule={lab}
+                onChange={(rule) => {
                   setMsg("");
-                  setLab({ ...lab, coverageDistribution: d, coverageProbability: Number(p) });
+                  setLab({ ...lab, ...rule });
                 }}
                 className={inputClass}
-              >
-                <optgroup label="Normal taqsimot">
-                  {TABLE_G1_NORMAL.map((r) => <option key={r.p} value={`normal:${r.p}`}>{r.label}</option>)}
-                </optgroup>
-                <optgroup label="To‘g‘ri burchakli taqsimot">
-                  {TABLE_G1_RECTANGULAR.map((r) => <option key={r.p} value={`rectangular:${r.p}`}>{r.label}</option>)}
-                </optgroup>
-              </select>
+              />
             </Field>
           </Card>
         </fieldset>

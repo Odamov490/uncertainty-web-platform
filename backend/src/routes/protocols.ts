@@ -58,6 +58,8 @@ const protocolPayloadSchema = z.object({
   normMin: z.string().default(""),
   normMax: z.string().default(""),
   precisionMode: z.union([z.literal("auto"), z.string(), z.number()]).default("auto"),
+  calcMode: z.enum(["legacy", "gum"]).optional(),
+  coverageMethod: z.enum(["student_t", "table_g1"]).optional(),
   coverageDistribution: z.enum(["normal", "rectangular"]).optional(),
   coverageProbability: z.number().min(50).max(100).optional(),
   verification: z.any().optional().nullable(),
@@ -72,6 +74,17 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+/** Registry equipment used in the protocol; needed later to assess the impact of a failed instrument. */
+async function usedEquipment(laboratoryId: string, items: Array<{ id?: string }>) {
+  const ids = [...new Set(items.map((e) => e.id).filter((x): x is string => Boolean(x)))];
+  if (!ids.length) return [];
+  const own = await prisma.equipmentCatalog.findMany({
+    where: { laboratoryId, id: { in: ids } },
+    select: { id: true },
+  });
+  return own.map((e) => ({ equipmentId: e.id }));
+}
+
 function tryCalculateResult(payload: {
   resultSymbol: string;
   resultUnit: string;
@@ -83,6 +96,8 @@ function tryCalculateResult(payload: {
   normMin: string;
   normMax: string;
   precisionMode: string;
+  calcMode: string;
+  coverageMethod: string;
   coverageDistribution: string;
   coverageProbability: number;
 }): GumCalculationResult | null {
@@ -120,6 +135,8 @@ function tryCalculateResult(payload: {
       normMin: Number.isFinite(normMin as number) ? normMin : null,
       normMax: Number.isFinite(normMax as number) ? normMax : null,
       precisionMode: Number.isFinite(precisionMode as number) ? precisionMode : "auto",
+      calcMode: payload.calcMode === "legacy" ? "legacy" : "gum",
+      coverageMethod: payload.coverageMethod === "table_g1" ? "table_g1" : "student_t",
       coverageDistribution: payload.coverageDistribution === "rectangular" ? "rectangular" : "normal",
       coverageProbability: payload.coverageProbability,
     });
@@ -165,6 +182,7 @@ function serializeProtocol(p: any) {
     precisionMode: p.precisionMode,
     calcMode: p.calcMode || "gum",
     coverageProbability: p.coverageProbability || 95.45,
+    coverageMethod: p.coverageMethod,
     coverageDistribution: p.coverageDistribution || "normal",
     version: p.version || 1,
     revisions: p.revisions || [],
@@ -286,9 +304,13 @@ router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
       : [Object.fromEntries(variables.map((v) => [v, ""]))];
     const precisionMode = String(parsed.precisionMode || "auto");
     const lab = await prisma.laboratory.findUniqueOrThrow({ where: { id: labOf(req) } });
+    const calcMode = parsed.calcMode ?? lab.calcMode;
+    const coverageMethod = parsed.coverageMethod ?? lab.coverageMethod;
     const coverageDistribution = parsed.coverageDistribution ?? lab.coverageDistribution;
     const coverageProbability = parsed.coverageProbability ?? lab.coverageProbability;
     const lastResult = tryCalculateResult({
+      calcMode,
+      coverageMethod,
       coverageDistribution,
       coverageProbability,
       resultSymbol: parsed.resultSymbol,
@@ -307,8 +329,11 @@ router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
     const created = await prisma.protocol.create({
       data: {
         laboratoryId: labOf(req),
+        calcMode,
+        coverageMethod,
         coverageDistribution,
         coverageProbability,
+        usedEquipment: { create: await usedEquipment(labOf(req), equipment) },
         code,
         date: parsed.date || new Date().toISOString().slice(0, 10),
         product: parsed.product,
@@ -385,9 +410,13 @@ router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
 
     const parsed = protocolPayloadSchema.parse(req.body || {});
     const precisionMode = String(parsed.precisionMode || "auto");
+    const calcMode = parsed.calcMode ?? existing.calcMode;
+    const coverageMethod = parsed.coverageMethod ?? existing.coverageMethod;
     const coverageDistribution = parsed.coverageDistribution ?? existing.coverageDistribution;
     const coverageProbability = parsed.coverageProbability ?? existing.coverageProbability;
     const lastResult = tryCalculateResult({
+      calcMode,
+      coverageMethod,
       coverageDistribution,
       coverageProbability,
       resultSymbol: parsed.resultSymbol,
@@ -402,6 +431,7 @@ router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
       precisionMode,
     });
 
+    const used = await usedEquipment(labOf(req), parsed.equipment);
     const updated = await prisma.$transaction(async (tx) => {
       await tx.protocolMeasurement.deleteMany({ where: { protocolId: id } });
       await tx.protocolExecutor.deleteMany({ where: { protocolId: id } });
@@ -409,6 +439,9 @@ router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
       return tx.protocol.update({
         where: { id },
         data: {
+          calcMode,
+          coverageMethod,
+          usedEquipment: { deleteMany: {}, create: used },
           coverageDistribution,
           coverageProbability,
           equipmentSnapshotJson: JSON.stringify(parsed.equipment),
@@ -492,6 +525,10 @@ router.post("/:id/duplicate", requireAuth, requireWrite, async (req: AuthRequest
     const copy = await prisma.protocol.create({
       data: {
         laboratoryId: labOf(req),
+        coverageMethod: src.coverageMethod,
+        usedEquipment: {
+          create: await usedEquipment(labOf(req), safeJsonParse<EquipmentItem[]>(src.equipmentJson, [])),
+        },
         coverageDistribution: src.coverageDistribution,
         coverageProbability: src.coverageProbability,
         calcMode: src.calcMode,

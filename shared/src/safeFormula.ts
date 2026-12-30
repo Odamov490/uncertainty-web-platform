@@ -42,6 +42,13 @@ const FUNCTIONS: Record<string, (...args: number[]) => number> = {
   round: (x) => Math.round(x),
 };
 
+/** Functions that take several arguments; every other function takes exactly one. */
+const ARITY: Record<string, [min: number, max: number]> = {
+  nthroot: [2, 2],
+  min: [2, 20],
+  max: [2, 20],
+};
+
 const FORBIDDEN_IDENTIFIERS = new Set([
   "__proto__",
   "prototype",
@@ -74,12 +81,10 @@ function isIdentPart(ch: string): boolean {
 }
 
 /**
- * Tokenizer handles decimal commas inside numbers (e.g. `0,36`) ONLY when
- * outside a function argument list, OR converts `(\d),(\d)` cleanly when
- * surrounded by digits outside a comma-separated arg call.
- * Specifically: if we are inside a function call like `min(1,2)` or `nthroot(3,8)`,
- * `,` is ALWAYS an argument separator! Outside function calls, `,` between digits
- * is treated as a decimal separator.
+ * Comma rules: directly inside min/max/nthroot parentheses it separates arguments,
+ * everywhere else a comma between digits is a decimal separator (0,36).
+ * If the formula uses ";" as the argument separator, every comma between digits is decimal:
+ * min(0,36; x).
  */
 export function tokenizeFormula(rawExpr: string): Token[] {
   if (rawExpr.length > MAX_FORMULA_LENGTH) {
@@ -87,7 +92,8 @@ export function tokenizeFormula(rawExpr: string): Token[] {
   }
   const expr = normalizeFormulaExpression(rawExpr);
   const tokens: Token[] = [];
-  const parenStack: boolean[] = []; // true if this '(' belongs to a function call
+  const parenStack: boolean[] = []; // true if this '(' opens a multi-argument call
+  const semicolonArgs = expr.includes(";");
   let i = 0;
 
   while (i < expr.length) {
@@ -98,7 +104,7 @@ export function tokenizeFormula(rawExpr: string): Token[] {
       continue;
     }
 
-    const inFuncCall = parenStack.some((isFn) => isFn);
+    const commaSeparates = !semicolonArgs && parenStack[parenStack.length - 1] === true;
 
     if (/[0-9]/.test(ch) || (ch === "." && i + 1 < expr.length && /[0-9]/.test(expr[i + 1]))) {
       const start = i;
@@ -116,7 +122,7 @@ export function tokenizeFormula(rawExpr: string): Token[] {
           i++;
         } else if (
           c === "," &&
-          !inFuncCall &&
+          !commaSeparates &&
           !hasDec &&
           i + 1 < expr.length &&
           /[0-9]/.test(expr[i + 1])
@@ -171,7 +177,7 @@ export function tokenizeFormula(rawExpr: string): Token[] {
     }
     if (ch === "(") {
       const prev = tokens[tokens.length - 1];
-      parenStack.push(prev?.type === "ident");
+      parenStack.push(prev?.type === "ident" && prev.value.toLowerCase() in ARITY);
       tokens.push({ type: "lparen", value: ch, pos: i });
       i++;
       continue;
@@ -182,7 +188,7 @@ export function tokenizeFormula(rawExpr: string): Token[] {
       i++;
       continue;
     }
-    if (ch === ",") {
+    if (ch === "," || (ch === ";" && parenStack.length > 0)) {
       tokens.push({ type: "comma", value: ch, pos: i });
       i++;
       continue;
@@ -306,6 +312,12 @@ function parseAst(tokens: Token[], allowedVars: Set<string>): AstNode {
         consume();
         if (args.length === 0) {
           throw new Error(`"${name}()" funksiyasiga argument kiritilmagan`);
+        }
+        const [minArgs, maxArgs] = ARITY[lower] ?? [1, 1];
+        if (args.length < minArgs || args.length > maxArgs) {
+          throw new Error(
+            `"${name}" funksiyasiga ${minArgs === maxArgs ? minArgs : `kamida ${minArgs}`} ta argument kerak, ${args.length} ta kiritilgan`
+          );
         }
         return { kind: "call", name: lower, args };
       }

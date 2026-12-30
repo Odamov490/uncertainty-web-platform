@@ -32,6 +32,8 @@ export interface AuthUser {
     name: string;
     accreditationNo: string;
     status: "ACTIVE" | "SUSPENDED";
+    calcMode: "legacy" | "gum";
+    coverageMethod: "student_t" | "table_g1";
     coverageDistribution: "normal" | "rectangular";
     coverageProbability: number;
   };
@@ -132,6 +134,7 @@ export interface ProtocolFull {
   precisionMode: string;
   calcMode?: string;
   coverageProbability: number;
+  coverageMethod: "student_t" | "table_g1";
   coverageDistribution: "normal" | "rectangular";
   version: number;
   revisions: Array<{ id: string; version: number; reason: string; createdAt: string }>;

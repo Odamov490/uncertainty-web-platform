@@ -40,8 +40,8 @@ export function pearsonR(x: number[], y: number[]): number {
   return dx2 * dy2 === 0 ? 0 : num / Math.sqrt(dx2 * dy2);
 }
 
-// Abramowitz & Stegun 7.1.26 (matches legacy HTML erf)
-export function erf(x: number): number {
+/** Abramowitz & Stegun 7.1.26, the approximation used by the original HTML calculator (error < 1.5e-7). */
+export function erfLegacy(x: number): number {
   const sign = x >= 0 ? 1 : -1;
   const ax = Math.abs(x);
   const t = 1 / (1 + 0.3275911 * ax);
@@ -52,6 +52,12 @@ export function erf(x: number): number {
       t *
       Math.exp(-ax * ax);
   return sign * y;
+}
+
+/** erf(x) = P(1/2, x²), accurate to ~1e-12. */
+export function erf(x: number): number {
+  if (!Number.isFinite(x)) return x > 0 ? 1 : -1;
+  return Math.sign(x) * regIncompleteGammaLower(0.5, x * x);
 }
 
 export function normalCdf(z: number): number {
@@ -219,6 +225,7 @@ export function studentTCdf(t: number, df: number): number {
 }
 
 export function studentTInv(p: number, df: number): number {
+  if (Number.isNaN(p) || Number.isNaN(df)) return NaN;
   if (p <= 0) return -Infinity;
   if (p >= 1) return Infinity;
   if (!Number.isFinite(df)) return normalInv(p);

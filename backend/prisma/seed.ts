@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { PrismaClient, Role } from "@prisma/client";
-import { CATEGORY_RANK, FORMULA_PRESETS, calculateGum, parseNum } from "../../shared/src/index";
+import { CATEGORY_RANK, DEFAULT_SETTINGS, FORMULA_PRESETS, calculateGum, parseNum } from "../../shared/src/index";
+import { nextNumber } from "../src/lib/numbering";
 import { hashPassword, makeVerifyToken } from "../src/utils/auth";
 
 const prisma = new PrismaClient();
@@ -21,7 +22,7 @@ async function main() {
   if (adminEmail && adminPassword) {
     const admin = await prisma.user.upsert({
       where: { email: adminEmail },
-      update: { fullName: adminFullName, role: Role.ADMIN, isActive: true, isPlatformAdmin: true },
+      update: { role: Role.ADMIN, isActive: true, isPlatformAdmin: true },
       create: {
         laboratoryId,
         isPlatformAdmin: true,
@@ -49,13 +50,23 @@ async function main() {
     { code: "EQ-A-01", param: "a", name: "Mikrometr", range: "0-50", unit: "mm", error: "0.02", mode: "abs", serialNumber: "MK-2026-08" },
   ];
 
-  for (const eq of equipmentSeed) {
-    await prisma.equipmentCatalog.upsert({
-      where: { laboratoryId_code: { laboratoryId, code: eq.code } },
-      update: { param: eq.param, name: eq.name, range: eq.range, unit: eq.unit, error: eq.error, mode: eq.mode },
-      create: { ...eq, laboratoryId },
-    });
+  // Sample equipment only for an empty registry: rerunning the seed must not touch real records.
+  if ((await prisma.equipmentCatalog.count({ where: { laboratoryId } })) === 0) {
+    await prisma.equipmentCatalog.createMany({ data: equipmentSeed.map((eq) => ({ ...eq, laboratoryId })) });
   }
+
+  // Confirmation types and reminder days start from the defaults in every laboratory; edits are kept.
+  const labs = await prisma.laboratory.findMany({ select: { id: true } });
+  await prisma.setting.createMany({
+    skipDuplicates: true,
+    data: labs.flatMap(({ id }) =>
+      Object.entries(DEFAULT_SETTINGS).map(([key, value]) => ({
+        laboratoryId: id,
+        key,
+        valueJson: JSON.stringify(value),
+      }))
+    ),
+  });
 
   for (const preset of FORMULA_PRESETS) {
     const system = await prisma.formulaTemplate.findFirst({
@@ -102,9 +113,8 @@ async function main() {
     });
   }
 
-  // Seed sample GOST 15588-2014 protocol if absent
-  const existingProto = await prisma.protocol.findUnique({ where: { code: "SLM-2026-0001" } });
-  if (!existingProto) {
+  // One sample protocol for an empty laboratory
+  if ((await prisma.protocol.count({ where: { laboratoryId } })) === 0) {
     const p = FORMULA_PRESETS[0];
     const numericMeta = Object.fromEntries(
       p.variables.map((v) => [
@@ -138,7 +148,7 @@ async function main() {
     await prisma.protocol.create({
       data: {
         laboratoryId,
-        code: "SLM-2026-0001",
+        code: await nextNumber(laboratoryId, "protocol"),
         date: "2026-12-23",
         product: "Issiqlik izolyatsiya plitasi",
         normStd: p.normStd,
@@ -184,11 +194,6 @@ async function main() {
       },
     });
   }
-
-  await prisma.laboratory.updateMany({
-    where: { id: laboratoryId, protocolSeq: 0 },
-    data: { protocolSeq: 1 },
-  });
 
   console.log("Seed completed successfully.");
 }

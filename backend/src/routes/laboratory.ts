@@ -20,6 +20,8 @@ const laboratorySchema = z.object({
   email: z.string().trim().email().or(z.literal("")),
   headName: z.string().trim(),
   scope: z.string().trim(),
+  calcMode: z.enum(["legacy", "gum"]),
+  coverageMethod: z.enum(["student_t", "table_g1"]),
   coverageDistribution: z.enum(["normal", "rectangular"]),
   coverageProbability: z.number().min(50).max(100),
 });

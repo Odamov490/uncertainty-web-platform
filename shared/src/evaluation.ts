@@ -110,6 +110,8 @@ export interface MethodCriteriaInput {
   minR2?: string;
   maxLoq?: string;
   maxUPct?: string;
+  /** "1" adds s/√n of the reference measurements to u_bias (ISO 11352); off by default. */
+  includeBiasSe?: string;
 }
 
 export interface MethodEvaluation {
@@ -184,7 +186,8 @@ export function evaluateMethodVerification(
     const r = calcValidationUncertainty({
       uRwPct: b2 ? b2.rsdIP : b1!.rsdPct,
       biasPct: (Math.abs(b3.bias) / Math.abs(muRef)) * 100,
-      biasSePct: ((b3.s / Math.sqrt(b3.n)) / Math.abs(muRef)) * 100,
+      biasSePct:
+        criteria.includeBiasSe === "1" ? (b3.s / Math.sqrt(b3.n) / Math.abs(muRef)) * 100 : null,
       uRefPct: (Math.abs(uRef) / Math.abs(muRef)) * 100,
       nominalValue: muRef,
       k: 2,

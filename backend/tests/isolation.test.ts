@@ -38,6 +38,7 @@ const protocol = {
   meta: { a: { U: "0.1", k: "2" }, b: { U: "0.1", k: "2" } },
   rows: [{ a: "1", b: "2" }, { a: "1.1", b: "2.1" }],
   correlations: [{ v1: "a", v2: "b", r: 0.25, auto: false }],
+  coverageMethod: "table_g1",
   coverageProbability: 99,
   coverageDistribution: "normal",
 };

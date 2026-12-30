@@ -562,7 +562,7 @@ router.post("/verifications/method/:id/:action", requireAuth, async (req: AuthRe
 // =========================================================================
 router.get("/control-series", requireAuth, async (req: AuthRequest, res) => {
   const series = await prisma.controlSeries.findMany({
-    where: { equipment: { laboratoryId: labOf(req) } },
+    where: { laboratoryId: labOf(req) },
     orderBy: { createdAt: "desc" },
     include: {
       equipment: { select: { id: true, name: true, code: true, unit: true } },
@@ -591,6 +591,7 @@ router.post("/control-series", requireAuth, async (req: AuthRequest, res) => {
     if (!equipment) return res.status(404).json({ ok: false, error: "Uskuna topilmadi" });
     const created = await prisma.controlSeries.create({
       data: {
+        laboratoryId: labOf(req),
         equipmentId: p.equipmentId,
         name: p.name,
         unit: p.unit,
@@ -611,7 +612,7 @@ router.post("/control-series/:id/points", requireAuth, async (req: AuthRequest, 
   try {
     const id = String(req.params.id);
     const series = await prisma.controlSeries.findFirst({
-      where: { id, equipment: { laboratoryId: labOf(req) } },
+      where: { id, laboratoryId: labOf(req) },
       include: { points: { orderBy: { createdAt: "asc" } } },
     });
     if (!series) return res.status(404).json({ ok: false, error: "Seriya topilmadi" });
@@ -654,7 +655,7 @@ router.post("/control-series/:id/points", requireAuth, async (req: AuthRequest, 
 router.delete("/control-series/:id", requireAuth, requireRoles("ADMIN", "METROLOGIST"), async (req: AuthRequest, res) => {
   const id = String(req.params.id);
   const { count } = await prisma.controlSeries.deleteMany({
-    where: { id, equipment: { laboratoryId: labOf(req) } },
+    where: { id, laboratoryId: labOf(req) },
   });
   if (!count) return res.status(404).json({ ok: false, error: "Seriya topilmadi" });
   await logAudit({ userId: req.user?.sub, action: "DELETE", entityType: "ControlSeries", entityId: id });

@@ -239,7 +239,7 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
         .fillColor("#0f172a")
         .text(
           safePdfText(
-            `u_c(y) = ${fmt(res.uC, dDec + 1)} ${res.resultUnit}   |   ν_eff = ${Number.isFinite(res.veff) ? fmt(res.veff, 2) : "∞"}   |   k = ${fmt(res.k, 2)} (P = ${res.coverageProbability}%)   |   U = ${fmt(res.U, dDec + 1)} ${res.resultUnit}`
+            `${({ legacy: "Rejim: legacy (eski kalkulyator)", table_g1: "Rejim: GUM, k — G.1-jadval", student_t: "Rejim: GUM, k — Student t" } as Record<string, string>)[res.coverageMethod] ?? "Rejim: GUM, k — G.1-jadval"}   |   u_c(y) = ${fmt(res.uC, dDec + 1)} ${res.resultUnit}   |   ν_eff = ${Number.isFinite(res.veff) ? fmt(res.veff, 2) : "∞"}   |   k = ${fmt(res.k, 2)} (P = ${res.coverageProbability}%)   |   U = ${fmt(res.U, dDec + 1)} ${res.resultUnit}`
           ),
           left,
           doc.y

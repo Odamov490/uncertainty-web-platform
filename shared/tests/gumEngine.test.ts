@@ -15,7 +15,7 @@ function approx(actual: number, expected: number, relTol = 1e-5, absTol = 1e-6, 
   assert.ok(diff <= limit, `${label}: expected ${expected}, got ${actual} (diff ${diff} > ${limit})`);
 }
 
-function runPreset(key: string, calcMode: "legacy" | "gum" = "legacy") {
+function runPreset(key: string, calcMode: "legacy" | "gum" = "legacy", coverageMethod?: "table_g1") {
   const preset = FORMULA_PRESETS.find((p) => p.key === key);
   assert.ok(preset, `Preset ${key} must exist`);
   const metaNumeric: Record<string, { unit: string; U: number; k: number; mode: "abs" | "pct" }> = {};
@@ -48,6 +48,7 @@ function runPreset(key: string, calcMode: "legacy" | "gum" = "legacy") {
     normMax: preset.normMax ? parseNum(preset.normMax) : null,
     precisionMode: "auto",
     calcMode,
+    coverageMethod,
   });
 }
 
@@ -110,7 +111,7 @@ describe("GUM engine — control values", () => {
   });
 
   it("gost15588 Table G.1 normal and rectangular coverage factors work accurately", () => {
-    const resNormal9545 = runPreset("gost15588", "gum");
+    const resNormal9545 = runPreset("gost15588", "gum", "table_g1");
     assert.equal(resNormal9545.k, 2);
     approx(resNormal9545.U, 2 * resNormal9545.uC, 1e-6, 1e-6, "U normal 95.45%");
     assert.ok(
@@ -143,6 +144,7 @@ describe("GUM engine — control values", () => {
       correlations: p.correlations,
       normMin: parseNum(p.normMin),
       normMax: parseNum(p.normMax),
+      coverageMethod: "table_g1",
       coverageDistribution: "rectangular",
       coverageProbability: 95,
     });

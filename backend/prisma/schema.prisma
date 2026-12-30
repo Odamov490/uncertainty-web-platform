@@ -26,6 +26,7 @@ enum ProtocolStatus {
 
 enum EquipmentStatus {
   ACTIVE
+  DUE_SOON
   EXPIRED
   BLOCKED
   RETIRED
@@ -73,6 +74,8 @@ model Laboratory {
   email                String           @default("")
   headName             String           @default("")
   scope                String           @default("")
+  calcMode             String           @default("gum")
+  coverageMethod       String           @default("student_t")
   coverageDistribution String           @default("normal")
   coverageProbability  Float            @default(95.45)
   status               LaboratoryStatus @default(ACTIVE)
@@ -91,6 +94,21 @@ model Laboratory {
   methodVerifications    MethodVerification[]
   proficiencyTests       ProficiencyTest[]
   auditLogs              AuditLog[]
+  settings               Setting[]
+  notifications          Notification[]
+  locations              Location[]
+  metrologicalRecords    MetrologicalRecord[]
+  referenceMaterials     ReferenceMaterial[]
+  normativeDocuments     NormativeDocument[]
+  uncertaintyBudgets     UncertaintyBudget[]
+  scopeItems             ScopeItem[]
+  qcPlanItems            QcPlanItem[]
+  environmentLogs        EnvironmentLog[]
+  authorizations         Authorization[]
+  nonconformities        NonconformityCase[]
+  softwareValidations    SoftwareValidationRecord[]
+  controlSeries          ControlSeries[]
+  numberSequences        NumberSequence[]
 }
 
 model User {
@@ -113,38 +131,54 @@ model User {
   methodVerifications    MethodVerification[]    @relation("MeVerPerformedBy")
   proficiencyTests       ProficiencyTest[]
   auditLogs              AuditLog[]
+  notifications          Notification[]
+  responsibleEquipment   EquipmentCatalog[]      @relation("EquipmentResponsible")
+  authorizations         Authorization[]
   laboratory             Laboratory              @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
 
   @@index([laboratoryId])
 }
 
 model EquipmentCatalog {
-  id                       String          @id @default(cuid())
+  id                       String            @id @default(cuid())
   laboratoryId             String
   code                     String?
   param                    String
   name                     String
-  type                     String          @default("")
-  range                    String          @default("")
-  unit                     String          @default("")
-  error                    String          @default("0")
-  mode                     String          @default("abs")
-  serialNumber             String          @default("")
-  certificateNo            String          @default("")
+  type                     String            @default("")
+  range                    String            @default("")
+  unit                     String            @default("")
+  error                    String            @default("0")
+  mode                     String            @default("abs")
+  serialNumber             String            @default("")
+  certificateNo            String            @default("")
   calibratedAt             DateTime?
   validUntil               DateTime?
-  verificationIntervalDays Int             @default(365)
+  verificationIntervalDays Int               @default(365)
   lastVerifiedAt           DateTime?
   nextVerificationDue      DateTime?
-  status                   EquipmentStatus @default(ACTIVE)
-  notes                    String          @default("")
-  isActive                 Boolean         @default(true)
-  createdAt                DateTime        @default(now())
-  updatedAt                DateTime        @updatedAt
+  status                   EquipmentStatus   @default(ACTIVE)
+  category                 EquipmentCategory @default(MEASURING_INSTRUMENT)
+  manufacturer             String            @default("")
+  resolution               String            @default("")
+  locationId               String?
+  responsibleId            String?
+  commissionedAt           DateTime?
+  stateControl             Boolean           @default(false)
+  notes                    String            @default("")
+  isActive                 Boolean           @default(true)
+  createdAt                DateTime          @default(now())
+  updatedAt                DateTime          @updatedAt
 
-  verifications EquipmentVerification[]
-  controlSeries ControlSeries[]
-  laboratory    Laboratory              @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  verifications       EquipmentVerification[]
+  controlSeries       ControlSeries[]
+  metrologicalRecords MetrologicalRecord[]
+  protocols           ProtocolEquipment[]
+  scopeItems          ScopeItemEquipment[]
+  nonconformities     NonconformityCase[]
+  location            Location?               @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  responsible         User?                   @relation("EquipmentResponsible", fields: [responsibleId], references: [id], onDelete: SetNull)
+  laboratory          Laboratory              @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
 
   @@unique([laboratoryId, code])
 }
@@ -175,7 +209,15 @@ model FormulaTemplate {
   createdAt               DateTime                 @default(now())
   updatedAt               DateTime                 @updatedAt
 
+  normDocumentId      String?
+  methodDocumentId    String?
+  equipmentMapJson    String               @default("{}")
   methodVerifications MethodVerification[]
+  uncertaintyBudgets  UncertaintyBudget[]
+  scopeItems          ScopeItem[]
+  controlSeries       ControlSeries[]
+  normDocument        NormativeDocument?   @relation("TemplateNorm", fields: [normDocumentId], references: [id], onDelete: SetNull)
+  methodDocument      NormativeDocument?   @relation("TemplateMethod", fields: [methodDocumentId], references: [id], onDelete: SetNull)
   laboratory          Laboratory?          @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
 
   @@unique([laboratoryId, key])
@@ -184,7 +226,7 @@ model FormulaTemplate {
 model Protocol {
   id                    String         @id @default(cuid())
   laboratoryId          String
-  code                  String         @unique @default(cuid())
+  code                  String         @default(cuid())
   date                  String
   product               String         @default("")
   normStd               String         @default("")
@@ -204,7 +246,11 @@ model Protocol {
   precisionMode         String         @default("auto")
   calcMode              String         @default("gum")
   coverageProbability   Float          @default(95.45)
+  coverageMethod        String         @default("student_t")
   coverageDistribution  String         @default("normal")
+  normDocumentId        String?
+  methodDocumentId      String?
+  overrideReason        String         @default("")
   version               Int            @default(1)
   verificationJson      String?
   lastResultJson        String?
@@ -218,15 +264,19 @@ model Protocol {
   createdAt             DateTime       @default(now())
   updatedAt             DateTime       @updatedAt
 
-  createdBy    User?                 @relation("ProtocolCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  updatedBy    User?                 @relation("ProtocolUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
-  reviewedBy   User?                 @relation("ProtocolReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
-  measurements ProtocolMeasurement[]
-  executors    ProtocolExecutor[]
-  revisions    ProtocolRevision[]
-  auditLogs    AuditLog[]
-  laboratory   Laboratory            @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  createdBy      User?                 @relation("ProtocolCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy      User?                 @relation("ProtocolUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  reviewedBy     User?                 @relation("ProtocolReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  measurements   ProtocolMeasurement[]
+  executors      ProtocolExecutor[]
+  revisions      ProtocolRevision[]
+  auditLogs      AuditLog[]
+  usedEquipment  ProtocolEquipment[]
+  normDocument   NormativeDocument?    @relation("ProtocolNorm", fields: [normDocumentId], references: [id], onDelete: SetNull)
+  methodDocument NormativeDocument?    @relation("ProtocolMethod", fields: [methodDocumentId], references: [id], onDelete: SetNull)
+  laboratory     Laboratory            @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
 
+  @@unique([laboratoryId, code])
   @@index([laboratoryId, updatedAt])
   @@index([status])
   @@index([date])
@@ -273,7 +323,7 @@ model ProtocolExecutor {
 model EquipmentVerification {
   id             String                    @id @default(cuid())
   laboratoryId   String
-  number         String                    @unique
+  number         String
   equipmentId    String
   type           EquipmentVerificationType @default(MULTIPOINT)
   date           String
@@ -292,10 +342,12 @@ model EquipmentVerification {
   createdAt      DateTime                  @default(now())
   updatedAt      DateTime                  @updatedAt
 
-  equipment   EquipmentCatalog @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
-  performedBy User?            @relation("EqVerPerformedBy", fields: [performedById], references: [id], onDelete: SetNull)
-  laboratory  Laboratory       @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  references  EquipmentVerificationReference[]
+  equipment   EquipmentCatalog                 @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+  performedBy User?                            @relation("EqVerPerformedBy", fields: [performedById], references: [id], onDelete: SetNull)
+  laboratory  Laboratory                       @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
 
+  @@unique([laboratoryId, number])
   @@index([laboratoryId])
   @@index([equipmentId])
   @@index([status])
@@ -303,19 +355,30 @@ model EquipmentVerification {
 
 model ControlSeries {
   id            String   @id @default(cuid())
-  equipmentId   String
+  laboratoryId  String
+  equipmentId   String?
   name          String
   unit          String   @default("")
   centerValue   Float?
   sdValue       Float?
   baselineCount Int      @default(10)
+  /// Comma separated rule codes that are active for this chart.
+  rules         String   @default("R1_3S,R2_2OF3_2S,R3_8_SIDE,R4_6_DRIFT")
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  equipment EquipmentCatalog @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
-  points    ControlPoint[]
+  methodTemplateId    String?
+  referenceMaterialId String?
+
+  laboratory        Laboratory         @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  equipment         EquipmentCatalog?  @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+  methodTemplate    FormulaTemplate?   @relation(fields: [methodTemplateId], references: [id], onDelete: SetNull)
+  referenceMaterial ReferenceMaterial? @relation(fields: [referenceMaterialId], references: [id], onDelete: SetNull)
+  qcActivities      QcActivity[]
+  points            ControlPoint[]
 
   @@index([equipmentId])
+  @@index([laboratoryId])
 }
 
 model ControlPoint {
@@ -336,7 +399,7 @@ model ControlPoint {
 model MethodVerification {
   id               String           @id @default(cuid())
   laboratoryId     String
-  number           String           @unique
+  number           String
   methodTemplateId String?
   methodStandard   String           @default("")
   analyte          String           @default("")
@@ -361,6 +424,7 @@ model MethodVerification {
   performedBy    User?            @relation("MeVerPerformedBy", fields: [performedById], references: [id], onDelete: SetNull)
   laboratory     Laboratory       @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
 
+  @@unique([laboratoryId, number])
   @@index([laboratoryId])
   @@index([status])
 }
@@ -368,7 +432,7 @@ model MethodVerification {
 model ProficiencyTest {
   id               String   @id @default(cuid())
   laboratoryId     String
-  number           String   @unique
+  number           String
   provider         String
   scheme           String   @default("")
   round            String   @default("")
@@ -384,9 +448,12 @@ model ProficiencyTest {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
-  laboratory Laboratory @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
-  createdBy  User?      @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  actionStatus String       @default("")
+  qcActivities QcActivity[]
+  laboratory   Laboratory   @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  createdBy    User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
 
+  @@unique([laboratoryId, number])
   @@index([laboratoryId, date])
 }
 
@@ -409,4 +476,410 @@ model AuditLog {
   @@index([protocolId])
   @@index([userId])
   @@index([createdAt])
+}
+
+enum EquipmentCategory {
+  MEASURING_INSTRUMENT
+  TESTING_EQUIPMENT
+  AUXILIARY
+}
+
+enum ReferenceMaterialKind {
+  CRM
+  ETALON
+  ISH_STANDARTI
+}
+
+enum ReferenceMaterialStatus {
+  ACTIVE
+  EXPIRED
+  DEPLETED
+}
+
+enum NormativeDocumentType {
+  GOST
+  ISO
+  ILI_STANDARTI
+  USLUB
+  ICHKI
+}
+
+enum NormativeDocumentStatus {
+  ACTIVE
+  CANCELLED
+  REPLACED
+}
+
+enum AuthorizationKind {
+  METHOD
+  EQUIPMENT
+}
+
+enum NonconformitySource {
+  EQUIPMENT
+  REFERENCE_MATERIAL
+  ENVIRONMENT
+  QC
+  PT
+}
+
+enum NonconformityStatus {
+  OPEN
+  ASSESSING
+  CLOSED
+}
+
+enum ImpactDecision {
+  TASIR_YOQ
+  QAYTA_SINOV
+  HISOBOTNI_TUZATISH
+  MIJOZGA_XABAR
+}
+
+model Setting {
+  id           String   @id @default(cuid())
+  laboratoryId String
+  key          String
+  valueJson    String
+  updatedAt    DateTime @updatedAt
+
+  laboratory Laboratory @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+
+  @@unique([laboratoryId, key])
+}
+
+model Notification {
+  id           String    @id @default(cuid())
+  laboratoryId String
+  userId       String
+  type         String
+  title        String
+  body         String    @default("")
+  link         String    @default("")
+  /// Prevents the daily job from repeating the same reminder.
+  dedupeKey    String?
+  readAt       DateTime?
+  createdAt    DateTime  @default(now())
+
+  laboratory Laboratory @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt, createdAt])
+}
+
+model Location {
+  id           String   @id @default(cuid())
+  laboratoryId String
+  name         String
+  tempMin      Float?
+  tempMax      Float?
+  humidityMin  Float?
+  humidityMax  Float?
+  notes        String   @default("")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  laboratory      Laboratory         @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  equipment       EquipmentCatalog[]
+  environmentLogs EnvironmentLog[]
+
+  @@unique([laboratoryId, name])
+}
+
+model MetrologicalRecord {
+  id                 String            @id @default(cuid())
+  laboratoryId       String
+  equipmentId        String
+  /// Code from the laboratory's editable list of confirmation types.
+  typeCode           String
+  performedBy        String            @default("")
+  certificateNo      String            @default("")
+  performedAt        DateTime
+  validUntil         DateTime?
+  conformity         MethodConclusion?
+  correctionDataJson String            @default("{}")
+  attachmentPath     String?
+  attachmentName     String?
+  notes              String            @default("")
+  createdById        String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  laboratory Laboratory       @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  equipment  EquipmentCatalog @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+
+  @@index([equipmentId, performedAt])
+  @@index([laboratoryId, validUntil])
+}
+
+model ReferenceMaterial {
+  id                  String                  @id @default(cuid())
+  laboratoryId        String
+  kind                ReferenceMaterialKind
+  name                String
+  producer            String                  @default("")
+  lotNo               String                  @default("")
+  certificateNo       String                  @default("")
+  certifiedValue      String                  @default("")
+  unit                String                  @default("")
+  expandedUncertainty String                  @default("")
+  k                   String                  @default("2")
+  validUntil          DateTime?
+  storageNote         String                  @default("")
+  quantityRemaining   String                  @default("")
+  status              ReferenceMaterialStatus @default(ACTIVE)
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+
+  laboratory    Laboratory                       @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  verifications EquipmentVerificationReference[]
+  controlSeries ControlSeries[]
+
+  @@index([laboratoryId, validUntil])
+}
+
+model NormativeDocument {
+  id            String                  @id @default(cuid())
+  laboratoryId  String
+  code          String
+  title         String                  @default("")
+  docType       NormativeDocumentType
+  status        NormativeDocumentStatus @default(ACTIVE)
+  effectiveFrom DateTime?
+  cancelledAt   DateTime?
+  replacedById  String?
+  url           String                  @default("")
+  notes         String                  @default("")
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+
+  laboratory      Laboratory          @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  replacedBy      NormativeDocument?  @relation("Replacement", fields: [replacedById], references: [id], onDelete: SetNull)
+  replaces        NormativeDocument[] @relation("Replacement")
+  templateNorms   FormulaTemplate[]   @relation("TemplateNorm")
+  templateMethods FormulaTemplate[]   @relation("TemplateMethod")
+  protocolNorms   Protocol[]          @relation("ProtocolNorm")
+  protocolMethods Protocol[]          @relation("ProtocolMethod")
+
+  @@unique([laboratoryId, code])
+}
+
+model UncertaintyBudget {
+  id               String    @id @default(cuid())
+  laboratoryId     String
+  methodTemplateId String
+  name             String
+  /// [{name, distribution, value, divisor, sensitivity, contribution}]
+  sourcesJson      String    @default("[]")
+  version          Int       @default(1)
+  approvedAt       DateTime?
+  approvedById     String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  laboratory     Laboratory      @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  methodTemplate FormulaTemplate @relation(fields: [methodTemplateId], references: [id], onDelete: Restrict)
+
+  @@index([laboratoryId, methodTemplateId])
+}
+
+model ScopeItem {
+  id               String   @id @default(cuid())
+  laboratoryId     String
+  productGroup     String   @default("")
+  indicatorName    String
+  normDocText      String   @default("")
+  methodDocText    String   @default("")
+  methodTemplateId String?
+  notes            String   @default("")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  laboratory     Laboratory           @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  methodTemplate FormulaTemplate?     @relation(fields: [methodTemplateId], references: [id], onDelete: SetNull)
+  equipment      ScopeItemEquipment[]
+
+  @@index([laboratoryId])
+}
+
+model ScopeItemEquipment {
+  scopeItemId String
+  equipmentId String
+
+  scopeItem ScopeItem        @relation(fields: [scopeItemId], references: [id], onDelete: Cascade)
+  equipment EquipmentCatalog @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+
+  @@id([scopeItemId, equipmentId])
+  @@index([equipmentId])
+}
+
+model ProtocolEquipment {
+  protocolId  String
+  equipmentId String
+
+  protocol  Protocol         @relation(fields: [protocolId], references: [id], onDelete: Cascade)
+  equipment EquipmentCatalog @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+
+  @@id([protocolId, equipmentId])
+  @@index([equipmentId])
+}
+
+model EquipmentVerificationReference {
+  verificationId      String
+  referenceMaterialId String
+
+  verification      EquipmentVerification @relation(fields: [verificationId], references: [id], onDelete: Cascade)
+  referenceMaterial ReferenceMaterial     @relation(fields: [referenceMaterialId], references: [id], onDelete: Restrict)
+
+  @@id([verificationId, referenceMaterialId])
+  @@index([referenceMaterialId])
+}
+
+model QcPlanItem {
+  id            String    @id @default(cuid())
+  laboratoryId  String
+  subject       String
+  /// NAZORAT_KARTASI, TAKRORIY_SINOV, QIYOSIY_SINOV, PT, QAYTA_SINASH
+  method        String
+  intervalDays  Int       @default(90)
+  responsibleId String?
+  nextDueAt     DateTime?
+  isActive      Boolean   @default(true)
+  notes         String    @default("")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  laboratory Laboratory   @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  activities QcActivity[]
+
+  @@index([laboratoryId, nextDueAt])
+}
+
+model QcActivity {
+  id                String   @id @default(cuid())
+  planItemId        String
+  date              DateTime
+  result            String   @default("")
+  conclusion        String   @default("")
+  controlSeriesId   String?
+  proficiencyTestId String?
+  performedById     String?
+  createdAt         DateTime @default(now())
+
+  planItem        QcPlanItem       @relation(fields: [planItemId], references: [id], onDelete: Cascade)
+  controlSeries   ControlSeries?   @relation(fields: [controlSeriesId], references: [id], onDelete: SetNull)
+  proficiencyTest ProficiencyTest? @relation(fields: [proficiencyTestId], references: [id], onDelete: SetNull)
+
+  @@index([planItemId, date])
+}
+
+model EnvironmentLog {
+  id           String   @id @default(cuid())
+  laboratoryId String
+  locationId   String
+  measuredAt   DateTime
+  temperature  Float?
+  humidity     Float?
+  outOfRange   Boolean  @default(false)
+  notes        String   @default("")
+  createdById  String?
+  createdAt    DateTime @default(now())
+
+  laboratory Laboratory @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  location   Location   @relation(fields: [locationId], references: [id], onDelete: Restrict)
+
+  @@index([locationId, measuredAt])
+  @@index([laboratoryId, measuredAt])
+}
+
+model Authorization {
+  id           String            @id @default(cuid())
+  laboratoryId String
+  userId       String
+  kind         AuthorizationKind
+  refId        String
+  grantedAt    DateTime          @default(now())
+  validUntil   DateTime?
+  grantedById  String?
+  notes        String            @default("")
+
+  laboratory Laboratory @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, refId])
+  @@index([laboratoryId])
+}
+
+model NonconformityCase {
+  id           String              @id @default(cuid())
+  laboratoryId String
+  number       String
+  source       NonconformitySource
+  sourceId     String?
+  equipmentId  String?
+  description  String              @default("")
+  openedAt     DateTime            @default(now())
+  /// Everything done after this date with the equipment is suspect.
+  lastGoodAt   DateTime?
+  status       NonconformityStatus @default(OPEN)
+  conclusion   String              @default("")
+  openedById   String?
+  closedById   String?
+  closedAt     DateTime?
+  updatedAt    DateTime            @updatedAt
+
+  laboratory Laboratory        @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  equipment  EquipmentCatalog? @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  impacts    ImpactItem[]
+
+  @@unique([laboratoryId, number])
+  @@index([laboratoryId, status])
+  @@index([equipmentId])
+}
+
+model ImpactItem {
+  id            String          @id @default(cuid())
+  caseId        String
+  /// PROTOCOL, EQUIPMENT_VERIFICATION or METHOD_VERIFICATION
+  targetType    String
+  targetId      String
+  targetNumber  String
+  targetDate    String          @default("")
+  decision      ImpactDecision?
+  comment       String          @default("")
+  completedAt   DateTime?
+  responsibleId String?
+
+  case NonconformityCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@unique([caseId, targetType, targetId])
+}
+
+model SoftwareValidationRecord {
+  id           String   @id @default(cuid())
+  laboratoryId String
+  appVersion   String
+  runById      String?
+  total        Int
+  passed       Int
+  failed       Int
+  resultJson   String
+  createdAt    DateTime @default(now())
+
+  laboratory Laboratory @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+
+  @@index([laboratoryId, createdAt])
+}
+
+/// Last issued number per laboratory, document kind and year.
+model NumberSequence {
+  laboratoryId String
+  kind         String
+  year         Int
+  last         Int    @default(0)
+
+  laboratory Laboratory @relation(fields: [laboratoryId], references: [id], onDelete: Cascade)
+
+  @@id([laboratoryId, kind, year])
 }

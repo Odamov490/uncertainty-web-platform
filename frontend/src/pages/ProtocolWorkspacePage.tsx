@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
-  CoverageDistribution,
   EXECUTOR_CATEGORIES,
   FORMULA_PRESETS,
   type GumCalculationInput,
-  TABLE_G1_NORMAL,
-  TABLE_G1_RECTANGULAR,
   calculateGum,
   fmt,
   getEffectiveDecimals,
@@ -15,6 +12,7 @@ import {
   sortExecutors,
   validateFormula,
 } from "@shared/index";
+import { type CalcRule, CalcRuleSelect } from "../components/CalcRuleSelect";
 import { type MetricRow, ProtocolPrintSheet } from "../components/ProtocolPrintSheet";
 import { UncertaintyAnalysis } from "../components/UncertaintyAnalysis";
 import { Badge, canReviewRole, canWriteRole, labelOf } from "../components/ui";
@@ -126,10 +124,12 @@ export function ProtocolWorkspacePage() {
 
   // 04 Precision & Tooltip
   const [precisionMode, setPrecisionMode] = useState<string>("auto");
-  const [coverageDistribution, setCoverageDistribution] = useState<CoverageDistribution>(
-    "normal"
-  );
-  const [coverageProbability, setCoverageProbability] = useState<number>(95.45);
+  const [calcRule, setCalcRule] = useState<CalcRule>({
+    calcMode: "gum",
+    coverageMethod: "student_t",
+    coverageDistribution: "normal",
+    coverageProbability: 95.45,
+  });
   const [tooltip, setTooltip] = useState<{ html: string; x: number; y: number } | null>(null);
 
   // 05 Decision rule
@@ -166,8 +166,12 @@ export function ProtocolWorkspacePage() {
     setNormMin(p.normMin || "");
     setNormMax(p.normMax || "");
     setPrecisionMode(p.precisionMode || "auto");
-    setCoverageDistribution(p.coverageDistribution);
-    setCoverageProbability(p.coverageProbability);
+    setCalcRule({
+      calcMode: p.calcMode === "legacy" ? "legacy" : "gum",
+      coverageMethod: p.coverageMethod,
+      coverageDistribution: p.coverageDistribution,
+      coverageProbability: p.coverageProbability,
+    });
     lastSavedRef.current = null;
     initializedRef.current = true;
   };
@@ -224,11 +228,9 @@ export function ProtocolWorkspacePage() {
       normMin: limit(normMin),
       normMax: limit(normMax),
       precisionMode: precisionMode === "auto" ? "auto" : Number(precisionMode),
-      calcMode: "gum",
-      coverageDistribution,
-      coverageProbability,
+      ...calcRule,
     };
-  }, [variables, meta, rows, correlations, formula, resultSymbol, resultUnit, normMin, normMax, precisionMode, coverageDistribution, coverageProbability]);
+  }, [variables, meta, rows, correlations, formula, resultSymbol, resultUnit, normMin, normMax, precisionMode, calcRule]);
 
   const isBlank = rows.every((r) => variables.every((v) => !String(r[v] ?? "").trim()));
   // Locked documents show the stored result, not a recalculated one.
@@ -261,8 +263,7 @@ export function ProtocolWorkspacePage() {
       normMin,
       normMax,
       precisionMode,
-      coverageDistribution,
-      coverageProbability,
+      ...calcRule,
     }),
     [
       date,
@@ -281,8 +282,7 @@ export function ProtocolWorkspacePage() {
       normMin,
       normMax,
       precisionMode,
-      coverageDistribution,
-      coverageProbability,
+      calcRule,
     ]
   );
 
@@ -1004,7 +1004,7 @@ export function ProtocolWorkspacePage() {
                     type="button"
                     onClick={() => {
                       if (variables.length < 2) return showToast("Kamida 2 ta kattalik kerak!");
-                      setCorrelations((prev) => [...prev, { v1: variables[0], v2: variables[1] }]);
+                      setCorrelations((prev) => [...prev, { v1: variables[0], v2: variables[1], r: null, auto: false }]);
                     }}
                     className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 text-xs font-semibold"
                   >
@@ -1021,7 +1021,7 @@ export function ProtocolWorkspacePage() {
                       (d) => d.v1 === c.v1 && d.v2 === c.v2
                     );
                     return (
-                      <div key={i} className="grid grid-cols-[1fr_auto_1fr_auto_auto] gap-1.5 items-center bg-slate-50 border border-slate-200 rounded-lg p-2">
+                      <div key={i} className="grid grid-cols-[1fr_auto_1fr_auto_auto_auto] gap-1.5 items-center bg-slate-50 border border-slate-200 rounded-lg p-2">
                         <select
                           disabled={!canEdit}
                           value={c.v1}
@@ -1049,21 +1049,29 @@ export function ProtocolWorkspacePage() {
                         </select>
                         <input
                           aria-label="Korrelyatsiya koeffitsienti r"
-                          title="Bo‘sh qoldirilsa, r o‘lchashlardan hisoblanadi"
-                          disabled={!canEdit}
+                          disabled={!canEdit || c.auto || calcRule.calcMode === "legacy"}
                           type="number"
                           min={-1}
                           max={1}
                           step="any"
-                          value={c.r ?? ""}
-                          placeholder={detail ? fmt(detail.r, 3) : "Avto"}
+                          value={c.auto || calcRule.calcMode === "legacy" ? (detail ? Number(detail.r.toFixed(3)) : "") : (c.r ?? "")}
+                          placeholder="r"
                           onChange={(e) => {
                             const raw = e.target.value;
                             const r = raw === "" ? null : Math.max(-1, Math.min(1, Number(raw)));
-                            setCorrelations(correlations.map((x, j) => (j === i ? { ...x, r, auto: r === null } : x)));
+                            setCorrelations(correlations.map((x, j) => (j === i ? { ...x, r } : x)));
                           }}
-                          className="w-20 px-2 py-1 border rounded text-xs font-mono"
+                          className="w-16 px-2 py-1 border rounded text-xs font-mono"
                         />
+                        <label className="text-[11px] flex items-center gap-1" title="r ni o‘lchashlardan hisoblash (kam o‘lchashda ishonchsiz)">
+                          <input
+                            type="checkbox"
+                            disabled={!canEdit || calcRule.calcMode === "legacy"}
+                            checked={calcRule.calcMode === "legacy" || c.auto === true}
+                            onChange={(e) => setCorrelations(correlations.map((x, j) => (j === i ? { ...x, auto: e.target.checked } : x)))}
+                          />
+                          avto
+                        </label>
                         {canEdit && (
                           <button
                             type="button"
@@ -1333,32 +1341,12 @@ export function ProtocolWorkspacePage() {
                   Hisoblash natijalari (ISO/IEC Guide 98-3)
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <select
+                  <CalcRuleSelect
+                    rule={calcRule}
+                    onChange={setCalcRule}
                     disabled={!canEdit}
-                    value={`${coverageDistribution}:${coverageProbability}`}
-                    onChange={(e) => {
-                      const [dist, pStr] = e.target.value.split(":");
-                      setCoverageDistribution(dist as CoverageDistribution);
-                      setCoverageProbability(Number(pStr));
-                    }}
-                    className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-300 text-xs font-semibold"
-                    title="Qamrov koeffitsienti k (G.1-jadval)"
-                  >
-                    <optgroup label="Normal taqsimot (G.1-jadval)">
-                      {TABLE_G1_NORMAL.map((row) => (
-                        <option key={`n-${row.p}`} value={`normal:${row.p}`}>
-                          Normal {row.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="To‘g‘ri burchakli (G.1 izoh)">
-                      {TABLE_G1_RECTANGULAR.map((row) => (
-                        <option key={`r-${row.p}`} value={`rectangular:${row.p}`}>
-                          To‘g‘ri b. {row.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
+                    className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-300 text-xs font-semibold max-w-full"
+                  />
                   <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-lg px-2 py-0.5 text-xs">
                     <span className="text-slate-500">Aniqlik:</span>
                     <button type="button" disabled={!canEdit} aria-label="Xonani kamaytirish" onClick={() => stepDecimals(-1)} className="px-1.5 font-bold">−</button>

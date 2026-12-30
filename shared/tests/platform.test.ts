@@ -117,7 +117,7 @@ describe("record evaluation", () => {
   it("combines precision, bias and reference uncertainty (Nordtest)", () => {
     const r = evaluateMethodVerification(
       { repText: "101 103 102", muRef: "100", uRef: "1" },
-      { maxRsdPct: "5", recMin: "90", recMax: "110" }
+      { maxRsdPct: "5", recMin: "90", recMax: "110", includeBiasSe: "1" }
     );
     const uRw = (1 / 102) * 100;
     near(r.b6!.uCPct, Math.sqrt(uRw ** 2 + 4 + 1 / 3 + 1), 1e-9);
