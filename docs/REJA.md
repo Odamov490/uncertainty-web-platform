@@ -2,7 +2,7 @@
 
 ## Joriy holat (0-qadam xulosasi)
 - Dastlabki kalkulyator: `frontend/public/kalkulyator.html` (hujjatda `docs/noaniqlik_SLM.html` deb atalgan, fayl bitta nusxada saqlanadi). Sinovlar shu fayldagi hisobni to'g'ridan-to'g'ri ishga tushirib, yangi yadro bilan solishtiradi.
-- `/api/calc/verification` (`backend/src/services/verificationEngine.ts`) — uskunani ko'p nuqtada tekshirishning eski, mustaqil hisobi. `VerificationPanel` uning eski ekrani, hech bir sahifaga ulanmagan. Yangi modul: `shared/src/verification.ts` + `/api/verifications/*`. Eski API ishlashda qoladi, `VerificationPanel` esa 6-ishda yangi ekran tayyor bo'lgach olib tashlanadi.
+- `/api/calc/verification` (`backend/src/services/verificationEngine.ts`) — uskunani ko'p nuqtada tekshirishning eski, mustaqil hisobi. `VerificationPanel` uning eski ekrani, hech bir sahifaga ulanmagan. Yangi modul: `shared/src/verification.ts` + `/api/verifications/*`. Yangi ekranlar uning o'rnini bosdi. Eski API ishlashda qoladi, `VerificationPanel` fayli ham o'zgarishsiz saqlangan, lekin hech qayerda ishlatilmaydi.
 - Har bir laboratoriyaning alohida kabineti (`Laboratory`) saqlanadi: barcha yangi jadvallar ham `laboratoryId` bilan ajratiladi.
 
 ## Nomlar mosligi (ma'lumot yo'qolmasligi uchun jadvallar qayta nomlanmaydi)
