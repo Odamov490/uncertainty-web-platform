@@ -1,116 +1,65 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { evaluateProficiency, fmt } from "@shared/index";
-import { Alert, Badge, Card, DataTable, Field, Page, btn, canWriteRole, inputClass } from "../components/ui";
-import { useAuth } from "../context/AuthContext";
-import { createProficiencyApi, listProficiencyApi, updateProficiencyApi } from "../services/api";
+import { ClipboardList, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
+import { evaluateProficiency } from "@shared/index";
+import { FormDialog, type FormField } from "../components/ResourcePage";
+import { StatusBadge, labelOf } from "../components/status";
+import { Alert, Button, DataTable, Page, ask } from "../components/ui/index";
+import { useCan } from "../context/AuthContext";
+import { t } from "../i18n/uz";
+import { api } from "../lib/api";
+import { date, num, today } from "../lib/format";
+import { useApi } from "../lib/useApi";
 
-const today = () => new Date().toLocaleDateString("sv-SE");
-const EMPTY = { provider: "", scheme: "", round: "", date: today(), analyte: "", methodStandard: "", unit: "", correctiveAction: "" };
-const EMPTY_DATA = { xLab: "", xRef: "", uLab: "", uRef: "", sigmaPt: "" };
-const INFO = [["provider", "Provayder"], ["scheme", "Dastur nomi"], ["round", "Raund"], ["analyte", "Ko‘rsatkich"], ["methodStandard", "Metod"], ["unit", "Birlik"]] as const;
-const VALUES = [["xLab", "Bizning natija x"], ["xRef", "Belgilangan qiymat x_pt"], ["sigmaPt", "σ_pt"], ["uLab", "U_lab (k = 2)"], ["uRef", "U(x_pt) (k = 2)"]] as const;
+const T = t.pt;
+const DATA = ["xLab", "xRef", "uLab", "uRef", "sigmaPt"] as const;
+const score = (r: any) => [r.zPrime != null ? `z′ = ${num(r.zPrime, 2)}` : r.z != null && `z = ${num(r.z, 2)}`, r.en != null && `En = ${num(r.en, 2)}`].filter(Boolean).join("; ");
+const fields: FormField[] = [
+  { key: "provider", label: T.provider, required: true }, { key: "date", label: t.common.date, type: "date", initial: today(), required: true }, { key: "scheme", label: T.scheme }, { key: "round", label: T.round }, { key: "analyte", label: T.analyte }, { key: "methodStandard", label: T.method },
+  { key: "xLab", label: T.xLab, required: true, mono: true }, { key: "xRef", label: T.xRef, required: true, mono: true }, { key: "sigmaPt", label: T.sigma, mono: true }, { key: "unit", label: t.common.unit }, { key: "uLab", label: T.uLab, mono: true }, { key: "uRef", label: T.uRef, mono: true },
+];
+function Preview({ form }: { form: any }) {
+  if (!form.xLab?.trim() || !form.xRef?.trim()) return null;
+  try {
+    const r = evaluateProficiency(form);
+    return <div className="rounded-lg bg-sunken px-4 py-3"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-mono font-semibold">{score(r)}</span><StatusBadge code={r.conclusion} /></div>{r.zPrime !== null && <p className="mt-1 text-xs text-muted">{T.zPrimeNote}</p>}</div>;
+  } catch {
+    return <Alert tone="info">{T.needScore}</Alert>;
+  }
+}
 
-export function ProficiencyPage() {
-  const { user } = useAuth();
-  const write = canWriteRole(user?.role);
-  const [items, setItems] = useState<any[]>([]);
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState(EMPTY);
-  const [data, setData] = useState(EMPTY_DATA);
-  const [error, setError] = useState("");
-  const load = () => listProficiencyApi().then(setItems).catch((e) => setError(e.message));
-  useEffect(() => { load(); }, []);
-
-  const preview = useMemo(() => {
-    try { return evaluateProficiency(data); } catch { return null; }
-  }, [data]);
-
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
-    try {
-      await createProficiencyApi({ ...form, data });
-      setForm(EMPTY);
-      setData(EMPTY_DATA);
-      setOpen(false);
-      load();
-    } catch (err: any) {
-      setError(err.message);
-    }
+export default function ProficiencyPage() {
+  const can = useCan();
+  const navigate = useNavigate();
+  const { data, error, loading, reload } = useApi<any[]>("/proficiency");
+  const [adding, setAdding] = useState(false);
+  const [action, setAction] = useState<any | null>(null);
+  const remove = async (p: any) => {
+    if ((await ask({ title: t.common.deleteTitle, body: t.common.deleteBody, confirm: t.common.delete, danger: true })) === null) return;
+    await api.del(`/proficiency/${p.id}`).then(() => { toast.success(t.common.deleted); reload(); }, (e) => toast.error(e.message));
   };
-
-  const editAction = async (x: any) => {
-    const text = window.prompt("Tuzatuvchi chora:", x.correctiveAction);
-    if (text === null) return;
-    try {
-      await updateProficiencyApi(x.id, text);
-      load();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
-  const score = (v: number | null) => (v === null ? "—" : fmt(v, 2));
+  const openCase = (p: any) => api.post("/nonconformities", { source: "PT", sourceId: p.id, description: `${p.number}, ${p.analyte || p.scheme}: ${score(p.result)}, ${labelOf(p.conclusion).toLowerCase()}` }).then((c) => navigate(`/nonconformities/${c.id}`), (e) => toast.error(e.message));
+  const add = can.write && <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setAdding(true)}>{T.add}</Button>;
   return (
-    <Page
-      title="Malaka sinovlari"
-      lead="Laboratoriyalararo taqqoslash natijalari (ISO/IEC 17025, 7.7.2-band; baholash ISO 13528 bo‘yicha)"
-      actions={write && !open && <button type="button" onClick={() => setOpen(true)} className={btn.primary}>Natija qo‘shish</button>}
-    >
-      <Alert>{error}</Alert>
-      {open && (
-        <Card title="Yangi raund natijasi">
-          <form onSubmit={save} className="space-y-4">
-            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {INFO.map(([k, label]) => (
-                <Field key={k} label={label}><input required={k === "provider"} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} className={inputClass} /></Field>
-              ))}
-              <Field label="Sana"><input type="date" required value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className={inputClass} /></Field>
-            </div>
-            <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
-              {VALUES.map(([k, label]) => (
-                <Field key={k} label={label}><input required={k === "xLab" || k === "xRef"} value={data[k]} onChange={(e) => setData({ ...data, [k]: e.target.value })} className={`${inputClass} font-mono`} /></Field>
-              ))}
-            </div>
-            {preview ? (
-              <div className="text-sm flex flex-wrap items-center gap-x-5 gap-y-2">
-                <Badge code={preview.conclusion} />
-                <span className="font-mono">z = {score(preview.z)}</span>
-                {preview.zPrime !== null && <span className="font-mono">z′ = {score(preview.zPrime)} (u(x_pt) &gt; 0,3·σ_pt)</span>}
-                <span className="font-mono">En = {score(preview.en)}</span>
-              </div>
-            ) : (
-              <p className="text-sm text-slate-500">x va x_pt bilan birga σ_pt (z uchun) yoki U_lab va U(x_pt) (En uchun) kiriting.</p>
-            )}
-            {preview && preview.conclusion !== "QONIQARLI" && (
-              <Field label="Tuzatuvchi chora"><textarea rows={2} value={form.correctiveAction} onChange={(e) => setForm({ ...form, correctiveAction: e.target.value })} className={inputClass} /></Field>
-            )}
-            <div className="flex gap-2">
-              <button type="submit" className={btn.primary}>Saqlash</button>
-              <button type="button" onClick={() => setOpen(false)} className={btn.ghost}>Bekor qilish</button>
-            </div>
-          </form>
-        </Card>
-      )}
-      <DataTable head={["Raqam", "Sana", "Provayder / raund", "Ko‘rsatkich", "x / x_pt", "z", "z′", "En", "Baho", "Tuzatuvchi chora"]} empty="Hali natija kiritilmagan." isEmpty={!items.length}>
-        {items.map((x) => (
-          <tr key={x.id}>
-            <td className="font-mono font-bold whitespace-nowrap">{x.number}</td>
-            <td className="whitespace-nowrap">{x.date}</td>
-            <td><span className="font-semibold">{x.provider}</span><div className="text-xs text-slate-500">{[x.scheme, x.round].filter(Boolean).join(", ")}</div></td>
-            <td>{x.analyte || "—"}</td>
-            <td className="font-mono whitespace-nowrap">{x.data.xLab} / {x.data.xRef} {x.unit}</td>
-            <td className="font-mono">{score(x.result.z)}</td>
-            <td className="font-mono">{score(x.result.zPrime)}</td>
-            <td className="font-mono">{score(x.result.en)}</td>
-            <td><Badge code={x.conclusion} /></td>
-            <td className="text-xs max-w-[220px]">
-              {x.correctiveAction || (x.conclusion === "QONIQARLI" ? "—" : <span className="text-rose-800 font-semibold">Yozilmagan</span>)}
-              {write && x.conclusion !== "QONIQARLI" && <button type="button" onClick={() => editAction(x)} className="block mt-1 font-semibold text-sky-800 hover:underline">Tahrirlash</button>}
-            </td>
-          </tr>
-        ))}
-      </DataTable>
+    <Page title={T.title} lead={T.lead} actions={add}>
+      <DataTable
+        rows={data} error={error} loading={loading} onRetry={reload} exportName={t.nav.proficiency} empty={{ title: T.empty, hint: T.emptyHint, action: add }}
+        columns={[
+          { header: t.common.code, value: (p) => p.number, mono: true }, { header: t.common.date, value: (p) => p.date, cell: (p) => date(p.date), mono: true }, { header: T.provider, value: (p) => [p.provider, p.scheme, p.round].filter(Boolean).join(", ") }, { header: T.analyte, value: (p) => p.analyte, cell: (p) => <span className="font-medium">{p.analyte || "—"}</span> },
+          { header: T.score, value: (p) => score(p.result), mono: true }, { header: T.assessment, value: (p) => labelOf(p.conclusion), cell: (p) => <StatusBadge code={p.conclusion} /> },
+          { header: T.actionState, value: (p) => (p.actionStatus ? labelOf(p.actionStatus) : ""), cell: (p) => (p.actionStatus ? <StatusBadge code={p.actionStatus} /> : <span className="text-muted">{T.noAction}</span>) }, { header: T.action, value: (p) => p.correctiveAction, exportOnly: true },
+        ]}
+        actions={can.write ? (p) => (
+          <>
+            {p.actionStatus && <Button size="sm" icon={<ClipboardList className="h-4 w-4" />} onClick={() => setAction(p)}>{T.action}</Button>}
+            {p.conclusion === "QONIQARSIZ" && <Button variant="ghost" size="icon" aria-label={`${T.openCase}: ${p.number}`} title={T.openCase} onClick={() => openCase(p)}><TriangleAlert className="h-4 w-4" /></Button>}
+            {can.admin && <Button variant="ghost" size="icon" aria-label={`${t.common.delete}: ${p.number}`} title={t.common.delete} onClick={() => remove(p)}><Trash2 className="h-4 w-4" /></Button>}
+          </>
+        ) : undefined}
+      />
+      {adding && <FormDialog title={T.add} fields={fields} onClose={() => setAdding(false)} extra={(f) => <Preview form={f} />} onSave={async (b) => { const rest = Object.fromEntries(Object.entries(b).filter(([k]) => !(DATA as readonly string[]).includes(k))); await api.post("/proficiency", { ...rest, data: Object.fromEntries(DATA.map((k) => [k, b[k]])) }); toast.success(t.common.saved); reload(); }} />}
+      {action && <FormDialog title={T.actionTitle} description={action.number} row={action} onClose={() => setAction(null)} fields={[{ key: "correctiveAction", label: T.action, type: "textarea", required: true }, { key: "actionStatus", label: T.actionState, type: "select", required: true, initial: "OCHIQ", options: ["OCHIQ", "BAJARILMOQDA", "YOPILDI"].map((value) => ({ value, label: labelOf(value) })) }]} onSave={async (b) => { await api.patch(`/proficiency/${action.id}`, b); toast.success(t.common.saved); reload(); }} />}
     </Page>
   );
 }

@@ -1,80 +1,135 @@
-import React from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { Layout } from "./components/Layout";
-import { AuthProvider, useAuth } from "./context/AuthContext";
-import { AuditPage } from "./pages/AuditPage";
-import { ControlChartsPage } from "./pages/ControlChartsPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { EquipmentPage } from "./pages/EquipmentPage";
-import { EquipmentVerificationsPage } from "./pages/EquipmentVerificationsPage";
-import { EquipmentDetailPage } from "./pages/EquipmentDetailPage";
-import { EquipmentVerificationEditor } from "./pages/EquipmentVerificationEditor";
-import { EquipmentVerificationReport } from "./pages/EquipmentVerificationReport";
-import { LaboratoryPage } from "./pages/LaboratoryPage";
-import { LandingPage } from "./pages/LandingPage";
-import { MethodVerificationEditor } from "./pages/MethodVerificationEditor";
-import { MethodVerificationReport } from "./pages/MethodVerificationReport";
-import { NewProtocolPage } from "./pages/NewProtocolPage";
-import { PlatformPage } from "./pages/PlatformPage";
-import { ProficiencyPage } from "./pages/ProficiencyPage";
-import { LoginPage } from "./pages/LoginPage";
-import { MethodVerificationsPage } from "./pages/MethodVerificationsPage";
-import { ProtocolWorkspacePage } from "./pages/ProtocolWorkspacePage";
-import { ProtocolsListPage } from "./pages/ProtocolsListPage";
-import { PublicVerifyPage } from "./pages/PublicVerifyPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { TemplatesPage } from "./pages/TemplatesPage";
-import { UsersPage } from "./pages/UsersPage";
+import { MotionConfig } from "framer-motion";
+import React, { lazy, Suspense } from "react";
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { Toaster } from "sonner";
+import { AppShell } from "./components/shell/AppShell";
+import { Button, ConfirmHost, EmptyState, SkeletonRows, TooltipProvider } from "./components/ui/index";
+import { AuthProvider, useAuth, useCan } from "./context/AuthContext";
+import { t } from "./i18n/uz";
 
-function Protected({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-slate-500 text-sm">
-        Yuklanmoqda...
-      </div>
-    );
+const Landing = lazy(() => import("./pages/LandingPage"));
+const Login = lazy(() => import("./pages/LoginPage"));
+const PublicVerify = lazy(() => import("./pages/PublicVerifyPage"));
+const Dashboard = lazy(() => import("./pages/DashboardPage"));
+const Protocols = lazy(() => import("./pages/ProtocolsListPage"));
+const NewProtocol = lazy(() => import("./pages/NewProtocolPage"));
+const Protocol = lazy(() => import("./pages/ProtocolWorkspacePage"));
+const EqVerifications = lazy(() => import("./pages/EquipmentVerificationsPage"));
+const EqVerificationEditor = lazy(() => import("./pages/EquipmentVerificationEditor"));
+const EqVerificationReport = lazy(() => import("./pages/EquipmentVerificationReport"));
+const MeVerifications = lazy(() => import("./pages/MethodVerificationsPage"));
+const MeVerificationEditor = lazy(() => import("./pages/MethodVerificationEditor"));
+const MeVerificationReport = lazy(() => import("./pages/MethodVerificationReport"));
+const ControlCharts = lazy(() => import("./pages/ControlChartsPage"));
+const Equipment = lazy(() => import("./pages/EquipmentPage"));
+const EquipmentDetail = lazy(() => import("./pages/EquipmentDetailPage"));
+const Confirmations = lazy(() => import("./pages/ConfirmationsPage"));
+const Calendar = lazy(() => import("./pages/CalendarPage"));
+const Materials = lazy(() => import("./pages/ReferenceMaterialsPage"));
+const Methods = lazy(() => import("./pages/MethodsPage"));
+const Budgets = lazy(() => import("./pages/BudgetsPage"));
+const Scope = lazy(() => import("./pages/ScopePage"));
+const QcPlan = lazy(() => import("./pages/QcPlanPage"));
+const Proficiency = lazy(() => import("./pages/ProficiencyPage"));
+const Environment = lazy(() => import("./pages/EnvironmentPage"));
+const Cases = lazy(() => import("./pages/NonconformitiesPage"));
+const Case = lazy(() => import("./pages/NonconformityPage"));
+const Authorizations = lazy(() => import("./pages/AuthorizationsPage"));
+const Documents = lazy(() => import("./pages/NormativeDocumentsPage"));
+const Reports = lazy(() => import("./pages/ReportsPage"));
+const Settings = lazy(() => import("./pages/SettingsPage"));
+const Profile = lazy(() => import("./pages/ProfilePage"));
+const Platform = lazy(() => import("./pages/PlatformPage"));
+
+const Loading = () => <div className="mx-auto max-w-xl px-4 py-24"><SkeletonRows rows={3} /></div>;
+
+/** A failed screen must not leave a blank page; a new deploy also lands here when an old chunk is gone. */
+class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError = () => ({ failed: true });
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <EmptyState title={t.common.error} hint={t.common.errorHint} action={<Button variant="primary" onClick={() => window.location.reload()}>{t.common.reload}</Button>} />;
   }
-  if (!user) return <Navigate to="/login" replace />;
-  return <Layout>{children}</Layout>;
+}
+/** Moving to another page clears the error. */
+const Guarded = () => <ErrorBoundary key={useLocation().pathname}><Outlet /></ErrorBoundary>;
+
+function Protected() {
+  const { user, loading } = useAuth();
+  const { pathname, search } = useLocation();
+  if (loading) return <Loading />;
+  if (!user) return <Navigate to="/login" replace state={{ from: pathname + search }} />;
+  return <AppShell><Guarded /></AppShell>;
+}
+function Need({ level }: { level: "review" | "platform" }) {
+  const can = useCan();
+  const { user } = useAuth();
+  return (level === "platform" ? user?.isPlatformAdmin : can[level]) ? <Outlet /> : <EmptyState title={t.common.noAccess} hint={t.common.noAccessHint} />;
 }
 
-export function App() {
+export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/login" element={<LoginPage key="login" mode="login" />} />
-          <Route path="/register" element={<LoginPage key="register" mode="register" />} />
-          <Route path="/verify/:token" element={<PublicVerifyPage />} />
-          <Route path="/dashboard" element={<Protected><DashboardPage /></Protected>} />
-          <Route path="/protocols" element={<Protected><ProtocolsListPage /></Protected>} />
-          <Route path="/protocols/new" element={<Protected><NewProtocolPage /></Protected>} />
-          <Route path="/protocols/:id" element={<Protected><ProtocolWorkspacePage /></Protected>} />
-          <Route path="/verification/equipment" element={<Protected><EquipmentVerificationsPage /></Protected>} />
-          <Route path="/verification/equipment/new" element={<Protected><EquipmentVerificationEditor /></Protected>} />
-          <Route path="/verification/equipment/:id" element={<Protected><EquipmentVerificationReport /></Protected>} />
-          <Route path="/verification/equipment/:id/edit" element={<Protected><EquipmentVerificationEditor /></Protected>} />
-          <Route path="/verification/method/new" element={<Protected><MethodVerificationEditor /></Protected>} />
-          <Route path="/verification/method/:id" element={<Protected><MethodVerificationReport /></Protected>} />
-          <Route path="/verification/method/:id/edit" element={<Protected><MethodVerificationEditor /></Protected>} />
-          <Route path="/proficiency" element={<Protected><ProficiencyPage /></Protected>} />
-          <Route path="/laboratory" element={<Protected><LaboratoryPage /></Protected>} />
-          <Route path="/platform" element={<Protected><PlatformPage /></Protected>} />
-          <Route path="/verification/method" element={<Protected><MethodVerificationsPage /></Protected>} />
-          <Route path="/verification/control-charts" element={<Protected><ControlChartsPage /></Protected>} />
-          <Route path="/equipment" element={<Protected><EquipmentPage /></Protected>} />
-          <Route path="/equipment/:id" element={<Protected><EquipmentDetailPage /></Protected>} />
-          <Route path="/templates" element={<Protected><TemplatesPage /></Protected>} />
-          <Route path="/users" element={<Protected><UsersPage /></Protected>} />
-          <Route path="/audit" element={<Protected><AuditPage /></Protected>} />
-          <Route path="/settings" element={<Protected><SettingsPage /></Protected>} />
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+    <MotionConfig reducedMotion="user">
+      <TooltipProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <Suspense fallback={<Loading />}>
+              <Routes>
+                <Route element={<Guarded />}>
+                  <Route path="/" element={<Landing />} />
+                  <Route path="/login" element={<Login key="login" mode="login" />} />
+                  <Route path="/register" element={<Login key="register" mode="register" />} />
+                  <Route path="/verify/:token" element={<PublicVerify />} />
+                </Route>
+                <Route element={<Protected />}>
+                  <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/protocols" element={<Protocols />} />
+                  <Route path="/protocols/new" element={<NewProtocol />} />
+                  <Route path="/protocols/:id" element={<Protocol />} />
+                  <Route path="/verification/equipment" element={<EqVerifications />} />
+                  <Route path="/verification/equipment/new" element={<EqVerificationEditor key="new" />} />
+                  <Route path="/verification/equipment/:id" element={<EqVerificationReport />} />
+                  <Route path="/verification/equipment/:id/edit" element={<EqVerificationEditor />} />
+                  <Route path="/verification/method" element={<MeVerifications />} />
+                  <Route path="/verification/method/new" element={<MeVerificationEditor key="new" />} />
+                  <Route path="/verification/method/:id" element={<MeVerificationReport />} />
+                  <Route path="/verification/method/:id/edit" element={<MeVerificationEditor />} />
+                  <Route path="/verification/control-charts" element={<ControlCharts />} />
+                  <Route path="/equipment" element={<Equipment />} />
+                  <Route path="/equipment/:id" element={<EquipmentDetail />} />
+                  <Route path="/confirmations" element={<Confirmations />} />
+                  <Route path="/calendar" element={<Calendar />} />
+                  <Route path="/reference-materials" element={<Materials />} />
+                  <Route path="/methods" element={<Methods />} />
+                  <Route path="/budgets" element={<Budgets />} />
+                  <Route path="/scope" element={<Scope />} />
+                  <Route path="/qc-plan" element={<QcPlan />} />
+                  <Route path="/proficiency" element={<Proficiency />} />
+                  <Route path="/environment" element={<Environment />} />
+                  <Route path="/nonconformities" element={<Cases />} />
+                  <Route path="/nonconformities/:id" element={<Case />} />
+                  <Route path="/authorizations" element={<Authorizations />} />
+                  <Route path="/normative-documents" element={<Documents />} />
+                  <Route path="/reports" element={<Reports />} />
+                  <Route path="/profile" element={<Profile />} />
+                  <Route element={<Need level="review" />}>
+                    <Route path="/settings/:tab?" element={<Settings />} />
+                  </Route>
+                  <Route element={<Need level="platform" />}><Route path="/platform" element={<Platform />} /></Route>
+                  <Route path="/templates" element={<Navigate to="/methods" replace />} />
+                  <Route path="/laboratory" element={<Navigate to="/settings/laboratory" replace />} />
+                  <Route path="/users" element={<Navigate to="/settings/users" replace />} />
+                  <Route path="/audit" element={<Navigate to="/settings/audit" replace />} />
+                  <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                </Route>
+              </Routes>
+            </Suspense>
+            <ConfirmHost />
+            <Toaster position="top-center" richColors toastOptions={{ className: "print:hidden" }} />
+          </BrowserRouter>
+        </AuthProvider>
+      </TooltipProvider>
+    </MotionConfig>
   );
 }
-
-export default App;

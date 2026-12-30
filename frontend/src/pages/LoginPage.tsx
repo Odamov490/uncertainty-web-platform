@@ -1,102 +1,64 @@
 import React, { useState } from "react";
-import { Link, Navigate, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { EXECUTOR_CATEGORIES } from "@shared/index";
-import { Alert, Field, btn, inputClass } from "../components/ui";
+import { Logo } from "../components/shell/AppShell";
+import { Alert, Button, Field, Input, Select } from "../components/ui/index";
 import { useAuth } from "../context/AuthContext";
+import { t } from "../i18n/uz";
+import { useApi } from "../lib/useApi";
 
-export function LoginPage({ mode }: { mode: "login" | "register" }) {
+const T = t.auth;
+
+export default function LoginPage({ mode }: { mode: "login" | "register" }) {
   const { user, login, register } = useAuth();
-  const navigate = useNavigate();
-  const [form, setForm] = useState({
-    laboratoryName: "",
-    laboratoryCode: "",
-    accreditationNo: "",
-    fullName: "",
-    category: EXECUTOR_CATEGORIES[0] as string,
-    email: "",
-    password: "",
-  });
+  const from = (useLocation().state as { from?: string } | null)?.from;
+  const { data: options } = useApi<{ registration: boolean }>("/auth/options");
+  const [f, setF] = useState<Record<string, string>>({ email: "", password: "", laboratoryName: "", laboratoryCode: "", accreditationNo: "", fullName: "", category: EXECUTOR_CATEGORIES[0] });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
-    setForm({ ...form, [k]: e.target.value });
+  if (user) return <Navigate to={from ?? "/dashboard"} replace />;
 
-  if (user && !busy) return <Navigate to="/dashboard" replace />;
-
+  const joining = mode === "register";
+  const input = (key: string, label: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}, hint?: string) => (
+    <Field label={label} hint={hint} required={props.required}><Input {...props} value={f[key]} onChange={(e) => setF({ ...f, [key]: e.target.value })} /></Field>
+  );
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
     setBusy(true);
+    setError("");
     try {
-      if (mode === "login") {
-        await login(form.email, form.password);
-        navigate("/dashboard");
-      } else {
-        await register(form);
-        navigate("/laboratory");
-      }
+      await (joining ? register(f) : login(f.email, f.password));
     } catch (err: any) {
-      setError(err?.message || "Xatolik yuz berdi");
+      setError(err.message);
       setBusy(false);
     }
   };
 
-  const isLogin = mode === "login";
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col items-center px-4 py-10">
-      <Link to="/" className="font-extrabold text-xl text-[#0d3560] mb-6">SLM Noaniqlik</Link>
-      <div className={`w-full ${isLogin ? "max-w-md" : "max-w-xl"} bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5`}>
-        <div>
-          <h1 className="text-xl font-extrabold">{isLogin ? "Kabinetga kirish" : "Laboratoriya kabinetini ochish"}</h1>
-          {!isLogin && (
-            <p className="text-sm text-slate-500 mt-1">
-              Siz kabinet administratori bo‘lasiz. Xodimlaringizni keyin o‘zingiz qo‘shasiz.
-            </p>
-          )}
-        </div>
-        <Alert>{error}</Alert>
-        <form onSubmit={submit} className="space-y-4">
-          {!isLogin && (
+    <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-4 py-10">
+      <Link to="/" className="mb-8 self-start"><Logo /></Link>
+      <h1 className="text-xl font-semibold tracking-tight">{joining ? T.registerTitle : T.welcome}</h1>
+      {joining && <p className="mt-1 text-sm text-muted">{T.registerLead}</p>}
+      {joining && options?.registration === false ? <Alert tone="info" className="mt-6">{T.closed}</Alert> : (
+        <form onSubmit={submit} className="mt-6 space-y-4">
+          {joining && (
             <>
-              <Field label="Laboratoriya nomi">
-                <input required value={form.laboratoryName} onChange={set("laboratoryName")} className={inputClass} />
-              </Field>
-              <div className="grid sm:grid-cols-2 gap-4">
-                <Field label="Qisqa kod" hint="Hujjat raqamida chiqadi: SLM-2026-0001">
-                  <input required pattern="[A-Za-z0-9]{2,8}" maxLength={8} title="2–8 ta lotin harfi yoki raqam" value={form.laboratoryCode} onChange={(e) => setForm({ ...form, laboratoryCode: e.target.value.toUpperCase() })} className={`${inputClass} font-mono`} />
-                </Field>
-                <Field label="Akkreditatsiya raqami (ixtiyoriy)">
-                  <input value={form.accreditationNo} onChange={set("accreditationNo")} className={inputClass} />
-                </Field>
-                <Field label="Ism-familiyangiz">
-                  <input required autoComplete="name" value={form.fullName} onChange={set("fullName")} className={inputClass} />
-                </Field>
-                <Field label="Lavozim">
-                  <select value={form.category} onChange={set("category")} className={inputClass}>
-                    {EXECUTOR_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-                  </select>
-                </Field>
-              </div>
+              {input("laboratoryName", T.labName, { required: true, minLength: 3, autoFocus: true })}
+              {input("laboratoryCode", T.labCode, { required: true, maxLength: 8, className: "font-mono uppercase" }, T.labCodeHint)}
+              {input("accreditationNo", T.accreditation)}
+              {input("fullName", T.fullName, { required: true, autoComplete: "name" })}
+              <Field label={T.position}><Select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} options={EXECUTOR_CATEGORIES.map((c) => ({ value: c, label: c }))} /></Field>
             </>
           )}
-          <Field label="Email">
-            <input type="email" required autoComplete="email" value={form.email} onChange={set("email")} className={inputClass} />
-          </Field>
-          <Field label="Parol" hint={isLogin ? undefined : "Kamida 8 belgi"}>
-            <input type="password" required minLength={isLogin ? undefined : 8} autoComplete={isLogin ? "current-password" : "new-password"} value={form.password} onChange={set("password")} className={inputClass} />
-          </Field>
-          <button type="submit" disabled={busy} className={`${btn.primary} w-full !py-2.5`}>
-            {busy ? "Kuting..." : isLogin ? "Kirish" : "Kabinet ochish"}
-          </button>
+          {input("email", T.email, { type: "email", required: true, autoComplete: "username", autoFocus: !joining })}
+          {input("password", T.password, { type: "password", required: true, minLength: joining ? 8 : 1, autoComplete: joining ? "new-password" : "current-password" }, joining ? T.passwordHint : undefined)}
+          {error && <Alert>{error}</Alert>}
+          <Button type="submit" variant="primary" className="w-full" loading={busy}>{joining ? T.register : T.login}</Button>
         </form>
-        <p className="text-sm text-slate-600">
-          {isLogin ? (
-            <>Laboratoriyangiz hali yo‘qmi? <Link to="/register" className="font-semibold text-sky-800 underline">Kabinet oching</Link></>
-          ) : (
-            <>Kabinetingiz bormi? <Link to="/login" className="font-semibold text-sky-800 underline">Kiring</Link></>
-          )}
-        </p>
-      </div>
-    </div>
+      )}
+      {(joining || options?.registration) && (
+        <p className="mt-6 text-sm text-muted">{joining ? T.haveAccount : T.noAccount} <Link className="font-medium text-primary hover:underline" to={joining ? "/login" : "/register"}>{joining ? T.login : T.register}</Link></p>
+      )}
+    </main>
   );
 }
