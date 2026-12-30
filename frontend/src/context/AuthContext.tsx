@@ -1,17 +1,13 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { getStoredToken, loginApi, meApi, registerApi, setStoredToken } from "../services/api";
+import { getStoredToken, loginApi, logoutApi, meApi, registerApi, setStoredToken } from "../services/api";
 import type { AuthUser } from "../types/platform";
 
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (payload: {
-    email: string;
-    password: string;
-    fullName: string;
-    category: string;
-  }) => Promise<void>;
+  register: (payload: Parameters<typeof registerApi>[0]) => Promise<void>;
+  refresh: () => Promise<void>;
   logout: () => void;
 }
 
@@ -42,24 +38,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(res.user);
   };
 
-  const register = async (payload: {
-    email: string;
-    password: string;
-    fullName: string;
-    category: string;
-  }) => {
+  const refresh = async () => setUser(await meApi());
+
+  const register = async (payload: Parameters<typeof registerApi>[0]) => {
     const res = await registerApi(payload);
     setStoredToken(res.token);
     setUser(res.user);
   };
 
   const logout = () => {
+    logoutApi();
     setStoredToken(null);
     setUser(null);
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, register, refresh, logout }}>
       {children}
     </AuthContext.Provider>
   );

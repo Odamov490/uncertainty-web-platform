@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
-import { FORMULA_PRESETS } from "@shared/index";
+import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { createProtocolApi } from "../services/api";
+import { ROLE_LABEL } from "./ui";
 
 interface NavItem {
   to: string;
@@ -87,7 +86,6 @@ const Icon = {
 export function Layout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const location = useLocation();
-  const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const [openOps, setOpenOps] = useState(true);
   const [openCat, setOpenCat] = useState(true);
@@ -107,34 +105,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
     const timer = window.setInterval(update, 30000);
     return () => window.clearInterval(timer);
   }, []);
-
-  const handleNewCalc = async () => {
-    try {
-      const p = FORMULA_PRESETS[0];
-      const created = await createProtocolApi({
-        date: new Date().toISOString().slice(0, 10),
-        product: "Yangi o‘lchov",
-        normStd: p.normStd,
-        methodStd: p.methodStd,
-        resultSymbol: p.resultSymbol,
-        resultUnit: p.resultUnit,
-        formula: p.formula,
-        variables: p.variables,
-        meta: p.meta,
-        equipment: p.equipment,
-        rows: p.rows,
-        correlations: p.correlations,
-        executors: user ? [{ cat: user.category, name: user.fullName }] : [],
-        normMin: p.normMin,
-        normMax: p.normMax,
-        precisionMode: "auto",
-      });
-      navigate(`/protocols/${created.id}`);
-      setMenuOpen(false);
-    } catch {
-      navigate("/protocols");
-    }
-  };
 
   const renderItem = (item: NavItem) => {
     const active = item.exact
@@ -158,15 +128,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
   };
 
   const topItems: NavItem[] = [
-    { to: "/dashboard", label: "Dashboard", exact: true, icon: Icon.grid },
-    { to: "/settings", label: "Mening profilim", exact: true, icon: Icon.user },
+    { to: "/dashboard", label: "Bosh sahifa", exact: true, icon: Icon.grid },
   ];
 
   const opsItems: NavItem[] = [
     { to: "/protocols", label: "Noaniqlik", icon: Icon.sigma },
-    { to: "/verification/method", label: "Verifikatsiya (Metod)", icon: Icon.flask },
-    { to: "/verification/equipment", label: "Verifikatsiya (Qurilma)", icon: Icon.gauge },
+    { to: "/verification/method", label: "Metod verifikatsiyasi", icon: Icon.flask },
+    { to: "/verification/equipment", label: "Qurilma verifikatsiyasi", icon: Icon.gauge },
     { to: "/verification/control-charts", label: "Nazorat kartalari", icon: Icon.chart },
+    { to: "/proficiency", label: "Malaka sinovlari (PT)", icon: Icon.shield },
   ];
 
   const catalogItems: NavItem[] = [
@@ -176,12 +146,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
   ];
 
   const sysItems: NavItem[] = [
+    { to: "/laboratory", label: "Laboratoriya", icon: Icon.settings },
     ...(isAdmin ? [{ to: "/audit", label: "Audit", icon: Icon.shield }] : []),
-    { to: "/settings", label: "Sozlamalar", exact: true, icon: Icon.settings },
+    { to: "/settings", label: "Mening profilim", exact: true, icon: Icon.user },
+    ...(user?.isPlatformAdmin
+      ? [{ to: "/platform", label: "Barcha laboratoriyalar", icon: Icon.users }]
+      : []),
   ];
 
   return (
-    <div className="min-h-screen bg-[#f4f7fb] text-slate-900 flex">
+    <div className="min-h-screen bg-[#f4f7fb] print:bg-white text-slate-900 flex">
       {/* Mobile backdrop */}
       {menuOpen && (
         <div
@@ -216,7 +190,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div className="flex items-baseline gap-2">
             <span className="font-extrabold text-lg tracking-wide">SLM</span>
             <span className="text-[10px] font-bold tracking-widest text-sky-200/80 uppercase">
-              {isAdmin ? "ADMIN" : "LAB"}
+              {user?.laboratory.code}
             </span>
           </div>
         </Link>
@@ -226,14 +200,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div className="space-y-1">
             {topItems.map(renderItem)}
             {canCreate && (
-              <button
-                type="button"
-                onClick={handleNewCalc}
+              <Link
+                to="/protocols/new"
+                onClick={() => setMenuOpen(false)}
                 className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13.5px] font-semibold bg-emerald-500/20 border border-emerald-400/30 text-emerald-100 hover:bg-emerald-500/30 transition"
               >
                 {Icon.plus}
                 <span>Yangi hisoblash</span>
-              </button>
+              </Link>
             )}
           </div>
 
@@ -297,20 +271,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
+              aria-label="Menyu"
               className="lg:hidden px-2.5 py-1 rounded-lg border border-slate-300 text-sm font-bold"
             >
               ☰
             </button>
-            <span className="hidden sm:inline text-xs font-semibold text-slate-500">
-              Noaniqlik &middot; Verifikatsiya &middot; Metrologiya platformasi
+            <span className="hidden sm:inline text-sm font-bold text-slate-800">
+              {user?.laboratory.name}
             </span>
           </div>
           <div className="flex items-center gap-3 flex-wrap">
             <span className="hidden md:inline text-xs font-mono text-slate-400">
               {nowText}
-            </span>
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700">
-              UZ — O‘zbekcha
             </span>
             {user && (
               <div className="flex items-center gap-2.5 pl-2 border-l border-slate-200">
@@ -321,7 +293,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   <div className="text-xs font-bold text-slate-900 max-w-[160px] truncate">
                     {user.fullName}
                   </div>
-                  <div className="text-[10px] font-semibold text-slate-500">{user.role}</div>
+                  <div className="text-[10px] font-semibold text-slate-500">{ROLE_LABEL[user.role]}</div>
                 </div>
               </div>
             )}

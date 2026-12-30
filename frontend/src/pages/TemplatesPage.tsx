@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { Badge, canWriteRole } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import {
   createProtocolApi,
@@ -12,7 +13,7 @@ import type { FormulaTemplateItem } from "../types/platform";
 export function TemplatesPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const canEdit = user?.role === "ADMIN" || user?.role === "ENGINEER";
+  const canEdit = canWriteRole(user?.role);
 
   const [items, setItems] = useState<FormulaTemplateItem[]>([]);
   const [showForm, setShowForm] = useState(false);
@@ -93,8 +94,8 @@ export function TemplatesPage() {
   const useTemplate = async (t: FormulaTemplateItem) => {
     try {
       const created = await createProtocolApi({
-        date: new Date().toISOString().slice(0, 10),
-        product: t.description || t.name,
+        date: new Date().toLocaleDateString("sv-SE"),
+        product: "",
         normStd: t.normStd,
         methodStd: t.methodStd,
         resultSymbol: t.resultSymbol,
@@ -102,10 +103,8 @@ export function TemplatesPage() {
         formula: t.formula,
         variables: t.variables,
         meta: t.defaultMeta,
-        equipment: t.defaultEquipment,
-        rows: t.defaultRows.length
-          ? t.defaultRows
-          : [Object.fromEntries(t.variables.map((v) => [v, ""]))],
+        equipment: [],
+        rows: Array.from({ length: 3 }, () => Object.fromEntries(t.variables.map((v) => [v, ""]))),
         correlations: t.defaultCorrelations,
         executors: user ? [{ cat: user.category, name: user.fullName }] : [],
         normMin: t.normMin,
@@ -134,7 +133,7 @@ export function TemplatesPage() {
         <div>
           <h1 className="text-xl font-extrabold text-slate-900">Formula shablonlari</h1>
           <p className="text-xs text-slate-500">
-            Tizim namunalari (gost15588, density, power, root_sum) va maxsus shablonlar
+            Tizim namunalari va laboratoriyangizning o‘z shablonlari
           </p>
         </div>
         {canEdit && (
@@ -257,11 +256,12 @@ export function TemplatesPage() {
                   <h2 className="font-bold text-slate-900">{t.name}</h2>
                   <p className="text-xs text-slate-500">{t.description || "—"}</p>
                 </div>
-                {t.isSystem && (
-                  <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-bold">
-                    SYSTEM
-                  </span>
-                )}
+                <div className="flex gap-1.5 flex-wrap justify-end">
+                  {t.verificationStatus !== "NOT_VERIFIED" && <Badge code={t.verificationStatus} />}
+                  {t.isSystem && (
+                    <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200 text-[11px] font-bold">Tizim</span>
+                  )}
+                </div>
               </div>
               <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 font-mono text-sm">
                 {t.resultSymbol} = {t.formula}{" "}

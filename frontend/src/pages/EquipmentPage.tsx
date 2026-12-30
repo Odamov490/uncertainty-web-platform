@@ -1,252 +1,172 @@
 import React, { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { Alert, Badge, Card, DataTable, Field, Page, btn, canWriteRole, inputClass } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
-import {
-  createEquipmentApi,
-  deleteEquipmentApi,
-  listEquipmentApi,
-  updateEquipmentApi,
-} from "../services/api";
-import type { EquipmentCatalogItem, UncertaintyMode } from "../types/platform";
+import { createEquipmentApi, deleteEquipmentApi, listEquipmentApi, updateEquipmentApi } from "../services/api";
+import type { EquipmentCatalogItem } from "../types/platform";
+
+const EMPTY = {
+  code: "",
+  param: "",
+  name: "",
+  type: "",
+  serialNumber: "",
+  range: "",
+  unit: "",
+  error: "",
+  mode: "abs",
+  certificateNo: "",
+  calibratedAt: "",
+  validUntil: "",
+  verificationIntervalDays: 365,
+  status: "ACTIVE",
+  notes: "",
+};
+type Form = typeof EMPTY;
 
 export function EquipmentPage() {
   const { user } = useAuth();
-  const canEdit = user?.role === "ADMIN" || user?.role === "ENGINEER";
-
+  const canEdit = canWriteRole(user?.role);
   const [items, setItems] = useState<EquipmentCatalogItem[]>([]);
+  const [form, setForm] = useState<Form | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState({
-    code: "",
-    param: "F",
-    name: "",
-    range: "",
-    unit: "",
-    error: "0",
-    mode: "abs" as UncertaintyMode,
-    serialNumber: "",
-    notes: "",
-  });
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
 
-  const load = async () => {
-    try {
-      setItems(await listEquipmentApi());
-    } catch (err: any) {
-      setError(err?.message || "Yuklashda xato");
-    }
-  };
+  const load = () => listEquipmentApi().then(setItems).catch((e) => setError(e.message));
+  useEffect(() => { load(); }, []);
 
-  useEffect(() => {
-    load();
-  }, []);
+  const close = () => { setForm(null); setEditingId(null); };
+  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+    setForm((f) => f && { ...f, [k]: k === "verificationIntervalDays" ? Number(e.target.value) : e.target.value });
 
-  const resetForm = () => {
-    setEditingId(null);
+  const edit = (it: EquipmentCatalogItem) => {
+    setEditingId(it.id);
     setForm({
-      code: "",
-      param: "F",
-      name: "",
-      range: "",
-      unit: "",
-      error: "0",
-      mode: "abs",
-      serialNumber: "",
-      notes: "",
+      ...(Object.fromEntries(Object.keys(EMPTY).map((k) => [k, (it as any)[k] ?? ""])) as Form),
+      calibratedAt: it.calibratedAt?.slice(0, 10) || "",
+      validUntil: it.validUntil?.slice(0, 10) || "",
+      status: it.status === "EXPIRED" ? "ACTIVE" : it.status,
     });
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const save = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!form) return;
     setError("");
     setMsg("");
     try {
-      if (editingId) {
-        await updateEquipmentApi(editingId, form);
-        setMsg("Uskuna yangilandi.");
-      } else {
-        await createEquipmentApi(form);
-        setMsg("Yangi uskuna qo‘shildi.");
-      }
-      resetForm();
+      if (editingId) await updateEquipmentApi(editingId, form as any);
+      else await createEquipmentApi(form as any);
+      setMsg(editingId ? "Uskuna yangilandi" : "Uskuna qo‘shildi");
+      close();
       load();
     } catch (err: any) {
-      setError(err?.message || "Saqlashda xato");
+      setError(err.message);
     }
   };
 
-  const handleEdit = (item: EquipmentCatalogItem) => {
-    setEditingId(item.id);
-    setForm({
-      code: item.code || "",
-      param: item.param,
-      name: item.name,
-      range: item.range,
-      unit: item.unit,
-      error: item.error,
-      mode: item.mode,
-      serialNumber: item.serialNumber || "",
-      notes: item.notes || "",
-    });
-  };
-
-  const handleDelete = async (id: string) => {
-    if (!window.confirm("Uskunani katalogdan o‘chirishni tasdiqlaysizmi?")) return;
+  const remove = async (it: EquipmentCatalogItem) => {
+    if (!window.confirm(`“${it.name}” o‘chirilsinmi?`)) return;
+    setError("");
     try {
-      await deleteEquipmentApi(id);
+      await deleteEquipmentApi(it.id);
       load();
     } catch (err: any) {
-      setError(err?.message || "O‘chirishda xato");
+      setError(err.message);
     }
   };
+
+  const q = search.trim().toLowerCase();
+  const shown = items.filter(
+    (it) =>
+      (!status || it.status === status) &&
+      (!q || [it.name, it.code, it.serialNumber, it.certificateNo, it.param].some((x) => x?.toLowerCase().includes(q)))
+  );
 
   return (
-    <div className="max-w-[1300px] mx-auto px-5 py-6 space-y-5">
-      <div>
-        <h1 className="text-xl font-extrabold text-slate-900">01B. Uskunalar katalogi</h1>
-        <p className="text-xs text-slate-500">
-          O‘lchov uskunalari ma’lumotnomasi — bayonnomaga bir bosish bilan qo‘shish mumkin
-        </p>
+    <Page
+      title="Uskunalar reestri"
+      lead="Kalibrlash sertifikati, amal qilish muddati va tekshiruv tarixi"
+      actions={canEdit && !form && <button type="button" onClick={() => setForm(EMPTY)} className={btn.primary}>Uskuna qo‘shish</button>}
+    >
+      <Alert>{error}</Alert>
+      <Alert kind="ok">{msg}</Alert>
+      {form && (
+        <Card title={editingId ? "Uskunani tahrirlash" : "Yangi uskuna"}>
+          <form onSubmit={save} className="space-y-4">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <Field label="Uskuna nomi" className="lg:col-span-2"><input required value={form.name} onChange={set("name")} className={inputClass} /></Field>
+              <Field label="Turi / modeli"><input value={form.type} onChange={set("type")} className={inputClass} /></Field>
+              <Field label="Ichki kod"><input value={form.code} onChange={set("code")} className={inputClass} /></Field>
+              <Field label="Seriya raqami"><input value={form.serialNumber} onChange={set("serialNumber")} className={inputClass} /></Field>
+              <Field label="O‘lchanadigan kattalik" hint="Formuladagi belgi: F, l, m"><input required value={form.param} onChange={set("param")} className={inputClass} /></Field>
+              <Field label="Diapazon"><input value={form.range} onChange={set("range")} className={inputClass} /></Field>
+              <Field label="Birlik"><input value={form.unit} onChange={set("unit")} className={inputClass} /></Field>
+              <Field label="Xatolik / noaniqlik U"><input required value={form.error} onChange={set("error")} className={inputClass} /></Field>
+              <Field label="U turi">
+                <select value={form.mode} onChange={set("mode")} className={inputClass}>
+                  <option value="abs">Mutlaq ({form.unit || "birlik"})</option>
+                  <option value="pct">Nisbiy (%)</option>
+                </select>
+              </Field>
+              <Field label="Sertifikat raqami"><input value={form.certificateNo} onChange={set("certificateNo")} className={inputClass} /></Field>
+              <Field label="Holat">
+                <select value={form.status} onChange={set("status")} className={inputClass}>
+                  <option value="ACTIVE">Faol</option>
+                  <option value="BLOCKED">Bloklangan</option>
+                  <option value="RETIRED">Hisobdan chiqarilgan</option>
+                </select>
+              </Field>
+              <Field label="Kalibrlangan sana"><input type="date" value={form.calibratedAt} onChange={set("calibratedAt")} className={inputClass} /></Field>
+              <Field label="Amal qilish muddati"><input type="date" value={form.validUntil} onChange={set("validUntil")} className={inputClass} /></Field>
+              <Field label="Ichki tekshiruv oralig‘i (kun)"><input type="number" min={1} max={3650} required value={form.verificationIntervalDays} onChange={set("verificationIntervalDays")} className={inputClass} /></Field>
+              <Field label="Izoh"><input value={form.notes} onChange={set("notes")} className={inputClass} /></Field>
+            </div>
+            <div className="flex gap-2">
+              <button type="submit" className={btn.primary}>Saqlash</button>
+              <button type="button" onClick={close} className={btn.ghost}>Bekor qilish</button>
+            </div>
+          </form>
+        </Card>
+      )}
+      <div className="flex gap-3 flex-wrap">
+        <input aria-label="Qidirish" placeholder="Nomi, kodi, seriya yoki sertifikat raqami" value={search} onChange={(e) => setSearch(e.target.value)} className={`${inputClass} !w-auto flex-1 min-w-[220px]`} />
+        <select aria-label="Holat" value={status} onChange={(e) => setStatus(e.target.value)} className={`${inputClass} !w-auto`}>
+          <option value="">Barcha holatlar</option>
+          <option value="ACTIVE">Faol</option>
+          <option value="EXPIRED">Muddati o‘tgan</option>
+          <option value="BLOCKED">Bloklangan</option>
+          <option value="RETIRED">Hisobdan chiqarilgan</option>
+        </select>
       </div>
-
-      {error && (
-        <div className="px-4 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm">
-          {error}
-        </div>
-      )}
-      {msg && (
-        <div className="px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
-          {msg}
-        </div>
-      )}
-
-      {canEdit && (
-        <form
-          onSubmit={handleSubmit}
-          className="bg-white border border-slate-300 rounded-2xl p-4 grid grid-cols-1 md:grid-cols-5 gap-3"
-        >
-          <input
-            placeholder="Kod (EQ-F-01)"
-            value={form.code}
-            onChange={(e) => setForm({ ...form, code: e.target.value })}
-            className="px-3 py-1.5 border rounded-lg text-sm font-mono"
-          />
-          <input
-            required
-            placeholder="Kattalik (F, l, b)"
-            value={form.param}
-            onChange={(e) => setForm({ ...form, param: e.target.value })}
-            className="px-3 py-1.5 border rounded-lg text-sm font-mono"
-          />
-          <input
-            required
-            placeholder="Uskuna nomi"
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            className="px-3 py-1.5 border rounded-lg text-sm md:col-span-2"
-          />
-          <input
-            placeholder="Seriya №"
-            value={form.serialNumber}
-            onChange={(e) => setForm({ ...form, serialNumber: e.target.value })}
-            className="px-3 py-1.5 border rounded-lg text-sm font-mono"
-          />
-          <input
-            placeholder="Diapazon (0-1000)"
-            value={form.range}
-            onChange={(e) => setForm({ ...form, range: e.target.value })}
-            className="px-3 py-1.5 border rounded-lg text-sm font-mono"
-          />
-          <input
-            placeholder="Birlik (N, mm)"
-            value={form.unit}
-            onChange={(e) => setForm({ ...form, unit: e.target.value })}
-            className="px-3 py-1.5 border rounded-lg text-sm font-mono"
-          />
-          <input
-            placeholder="Xatolik (0.36)"
-            value={form.error}
-            onChange={(e) => setForm({ ...form, error: e.target.value })}
-            className="px-3 py-1.5 border rounded-lg text-sm font-mono"
-          />
-          <select
-            value={form.mode}
-            onChange={(e) => setForm({ ...form, mode: e.target.value as UncertaintyMode })}
-            className="px-3 py-1.5 border rounded-lg text-sm"
-          >
-            <option value="pct">%</option>
-            <option value="abs">abs (birlik)</option>
-          </select>
-          <div className="flex gap-2">
-            <button
-              type="submit"
-              className="flex-1 px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold text-sm hover:bg-sky-700"
-            >
-              {editingId ? "Yangilash" : "+ Qo‘shish"}
-            </button>
-            {editingId && (
-              <button
-                type="button"
-                onClick={resetForm}
-                className="px-3 py-1.5 rounded-lg border text-sm font-semibold"
-              >
-                Bekor
-              </button>
-            )}
-          </div>
-        </form>
-      )}
-
-      <div className="bg-white border border-slate-300 rounded-2xl overflow-hidden shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm border-collapse">
-            <thead>
-              <tr className="bg-slate-50 border-b text-xs uppercase text-slate-600 text-left">
-                <th className="p-3">Kod</th>
-                <th className="p-3">Kattalik</th>
-                <th className="p-3">Uskuna nomi</th>
-                <th className="p-3">Diapazon</th>
-                <th className="p-3">Birlik</th>
-                <th className="p-3">Xatolik</th>
-                <th className="p-3">Seriya №</th>
-                {canEdit && <th className="p-3 text-right">Amallar</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {items.map((eq) => (
-                <tr key={eq.id} className="hover:bg-slate-50">
-                  <td className="p-3 font-mono text-xs">{eq.code || "—"}</td>
-                  <td className="p-3 font-mono font-bold text-sky-700">{eq.param}</td>
-                  <td className="p-3 font-semibold">{eq.name}</td>
-                  <td className="p-3 font-mono text-xs">{eq.range || "—"}</td>
-                  <td className="p-3 font-mono text-xs">{eq.unit || "—"}</td>
-                  <td className="p-3 font-mono text-xs">
-                    {eq.error} {eq.mode === "pct" ? "%" : eq.unit || "abs"}
-                  </td>
-                  <td className="p-3 font-mono text-xs">{eq.serialNumber || "—"}</td>
-                  {canEdit && (
-                    <td className="p-3 text-right whitespace-nowrap space-x-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleEdit(eq)}
-                        className="px-2.5 py-1 rounded bg-sky-100 text-sky-800 text-xs font-semibold"
-                      >
-                        Tahrirlash
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(eq.id)}
-                        className="px-2.5 py-1 rounded bg-rose-100 text-rose-800 text-xs font-semibold"
-                      >
-                        O‘chirish
-                      </button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+      <DataTable head={["Uskuna", "Kattalik", "Diapazon", "Xatolik", "Sertifikat", "Amal qiladi", "Holat", ""]} empty={items.length ? "Mos uskuna topilmadi." : "Reestr bo‘sh. Birinchi uskunani qo‘shing."} isEmpty={!shown.length}>
+        {shown.map((it) => (
+          <tr key={it.id}>
+            <td>
+              <Link to={`/equipment/${it.id}`} className="font-semibold text-sky-900 hover:underline">{it.name}</Link>
+              <div className="text-xs text-slate-500 font-mono">{[it.code, it.serialNumber].filter(Boolean).join(" · ")}</div>
+            </td>
+            <td className="font-mono font-bold">{it.param}</td>
+            <td className="font-mono text-xs whitespace-nowrap">{it.range} {it.unit}</td>
+            <td className="font-mono text-xs whitespace-nowrap">{it.error} {it.mode === "pct" ? "%" : it.unit}</td>
+            <td className="text-xs">{it.certificateNo || "—"}</td>
+            <td className="text-xs whitespace-nowrap">{it.validUntil?.slice(0, 10) || "—"}</td>
+            <td><Badge code={it.status} /></td>
+            <td className="text-right whitespace-nowrap">
+              {canEdit && (
+                <>
+                  <button type="button" onClick={() => edit(it)} className="text-sm font-semibold text-sky-800 hover:underline">Tahrirlash</button>
+                  <button type="button" onClick={() => remove(it)} className="ml-3 text-sm font-semibold text-rose-700 hover:underline">O‘chirish</button>
+                </>
+              )}
+            </td>
+          </tr>
+        ))}
+      </DataTable>
+    </Page>
   );
 }

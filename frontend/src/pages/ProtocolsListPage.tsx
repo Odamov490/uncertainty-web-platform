@@ -1,22 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { FORMULA_PRESETS, fmt } from "@shared/index";
+import { fmt } from "@shared/index";
 import { useAuth } from "../context/AuthContext";
 import {
-  createProtocolApi,
   deleteProtocolApi,
   duplicateProtocolApi,
   listProtocolsApi,
 } from "../services/api";
-import type { ProtocolStatus, ProtocolSummary } from "../types/platform";
-
-const STATUS_STYLE: Record<ProtocolStatus, string> = {
-  DRAFT: "bg-slate-100 text-slate-700 border-slate-300",
-  REVIEW: "bg-amber-100 text-amber-800 border-amber-300",
-  APPROVED: "bg-emerald-100 text-emerald-800 border-emerald-300",
-  ARCHIVED: "bg-slate-200 text-slate-600 border-slate-400",
-  CANCELLED: "bg-rose-100 text-rose-700 border-rose-300",
-};
+import { Badge, canWriteRole, labelOf } from "../components/ui";
+import type { ProtocolSummary } from "../types/platform";
 
 export function ProtocolsListPage() {
   const { user } = useAuth();
@@ -28,7 +20,7 @@ export function ProtocolsListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const canCreate = user?.role === "ADMIN" || user?.role === "ENGINEER";
+  const canCreate = canWriteRole(user?.role);
 
   const load = async () => {
     setLoading(true);
@@ -50,33 +42,6 @@ export function ProtocolsListPage() {
   useEffect(() => {
     load();
   }, [statusFilter, mineOnly]);
-
-  const handleCreate = async () => {
-    try {
-      const p = FORMULA_PRESETS[0];
-      const created = await createProtocolApi({
-        date: new Date().toISOString().slice(0, 10),
-        product: "Yangi mahsulot",
-        normStd: p.normStd,
-        methodStd: p.methodStd,
-        resultSymbol: p.resultSymbol,
-        resultUnit: p.resultUnit,
-        formula: p.formula,
-        variables: p.variables,
-        meta: p.meta,
-        equipment: p.equipment,
-        rows: p.rows,
-        correlations: p.correlations,
-        executors: user ? [{ cat: user.category, name: user.fullName }] : [],
-        normMin: p.normMin,
-        normMax: p.normMax,
-        precisionMode: "auto",
-      });
-      navigate(`/protocols/${created.id}`);
-    } catch (err: any) {
-      setError(err?.message || "Yaratishda xato");
-    }
-  };
 
   const handleDuplicate = async (id: string) => {
     try {
@@ -107,13 +72,12 @@ export function ProtocolsListPage() {
           </p>
         </div>
         {canCreate && (
-          <button
-            type="button"
-            onClick={handleCreate}
+          <Link
+            to="/protocols/new"
             className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold"
           >
             + Yangi bayonnoma
-          </button>
+          </Link>
         )}
       </div>
 
@@ -131,10 +95,10 @@ export function ProtocolsListPage() {
           className="px-3 py-1.5 border border-slate-300 rounded-lg text-sm"
         >
           <option value="">Barcha holatlar</option>
-          <option value="DRAFT">DRAFT</option>
-          <option value="REVIEW">REVIEW</option>
-          <option value="APPROVED">APPROVED</option>
-          <option value="ARCHIVED">ARCHIVED</option>
+          <option value="DRAFT">Qoralama</option>
+          <option value="REVIEW">Tekshiruvda</option>
+          <option value="APPROVED">Tasdiqlangan</option>
+          <option value="ARCHIVED">Arxiv</option>
         </select>
         <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
           <input
@@ -221,7 +185,7 @@ export function ProtocolsListPage() {
                                 : "text-rose-700"
                             }`}
                           >
-                            {p.lastResult.decision.status}
+                            {labelOf(p.lastResult.decision.status)}
                           </span>
                         </div>
                       ) : (
@@ -229,13 +193,7 @@ export function ProtocolsListPage() {
                       )}
                     </td>
                     <td className="p-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                          STATUS_STYLE[p.status]
-                        }`}
-                      >
-                        {p.status}
-                      </span>
+                      <Badge code={p.status} />
                     </td>
                     <td className="p-3 text-xs text-slate-600">
                       {p.createdBy?.fullName || "—"}
@@ -256,8 +214,9 @@ export function ProtocolsListPage() {
                           Nusxa
                         </button>
                       )}
-                      {(user?.role === "ADMIN" ||
-                        (p.createdBy?.id === user?.id && p.status === "DRAFT")) && (
+                      {p.status !== "APPROVED" &&
+                        (user?.role === "ADMIN" ||
+                          (p.createdBy?.id === user?.id && p.status === "DRAFT")) && (
                         <button
                           type="button"
                           onClick={() => handleDelete(p.id, p.code)}

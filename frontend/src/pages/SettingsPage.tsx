@@ -1,78 +1,62 @@
-import { useState } from "react";
-import { TABLE_G1_NORMAL, TABLE_G1_RECTANGULAR } from "@shared/index";
+import React, { useState } from "react";
+import { EXECUTOR_CATEGORIES } from "@shared/index";
+import { Alert, Card, Field, Page, ROLE_LABEL, btn, inputClass } from "../components/ui";
+import { useAuth } from "../context/AuthContext";
+import { updateMeApi } from "../services/api";
 
 export function SettingsPage() {
-  const [dist, setDist] = useState<"normal" | "rectangular">(
-    () => (localStorage.getItem("slm_coverage_dist") === "rectangular" ? "rectangular" : "normal")
-  );
-  const [prob, setProb] = useState<string>(
-    () => localStorage.getItem("slm_coverage_prob") || "95.45"
-  );
-  const [saved, setSaved] = useState(false);
+  const { user, refresh } = useAuth();
+  const [fullName, setFullName] = useState(user?.fullName || "");
+  const [category, setCategory] = useState(user?.category || "");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
-  const table = dist === "rectangular" ? TABLE_G1_RECTANGULAR : TABLE_G1_NORMAL;
-
-  const handleDistChange = (next: "normal" | "rectangular") => {
-    setDist(next);
-    setProb(next === "rectangular" ? "95" : "95.45");
-  };
-
-  const handleSave = () => {
-    localStorage.setItem("slm_coverage_dist", dist);
-    localStorage.setItem("slm_coverage_prob", prob);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+  const save = async (payload: Parameters<typeof updateMeApi>[0], text: string) => {
+    setStatus(null);
+    try {
+      await updateMeApi(payload);
+      await refresh();
+      setStatus({ kind: "ok", text });
+      return true;
+    } catch (err: any) {
+      setStatus({ kind: "error", text: err.message });
+      return false;
+    }
   };
 
   return (
-    <div className="max-w-xl mx-auto px-5 py-6 space-y-5">
-      <div>
-        <h1 className="text-xl font-extrabold text-slate-900">Sozlamalar</h1>
-        <p className="text-xs text-slate-500">
-          ISO/IEC Guide 98-3 (G.1-jadval va izoh) asosida standart qamrov koeffitsienti k
-        </p>
+    <Page title="Mening profilim" lead={`${user?.email} — ${user ? ROLE_LABEL[user.role] : ""}`}>
+      {status && <Alert kind={status.kind}>{status.text}</Alert>}
+      <div className="grid md:grid-cols-2 gap-5 items-start">
+        <Card title="Shaxsiy ma’lumotlar">
+          <form className="space-y-4" onSubmit={(e: React.FormEvent) => { e.preventDefault(); save({ fullName, category }, "Profil saqlandi"); }}>
+            <Field label="Ism-familiya"><input required minLength={2} value={fullName} onChange={(e) => setFullName(e.target.value)} className={inputClass} /></Field>
+            <Field label="Lavozim">
+              <select value={category} onChange={(e) => setCategory(e.target.value)} className={inputClass}>
+                {EXECUTOR_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+              </select>
+            </Field>
+            <button type="submit" className={btn.primary}>Saqlash</button>
+          </form>
+        </Card>
+        <Card title="Parolni almashtirish">
+          <form
+            className="space-y-4"
+            onSubmit={async (e: React.FormEvent) => {
+              e.preventDefault();
+              if (await save({ currentPassword, newPassword }, "Parol almashtirildi")) {
+                setCurrentPassword("");
+                setNewPassword("");
+              }
+            }}
+          >
+            <Field label="Joriy parol"><input type="password" required autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={inputClass} /></Field>
+            <Field label="Yangi parol" hint="Kamida 8 belgi"><input type="password" required minLength={8} autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className={inputClass} /></Field>
+            <button type="submit" className={btn.primary}>Almashtirish</button>
+          </form>
+        </Card>
       </div>
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-sm">
-        <div>
-          <label className="block text-xs font-semibold text-slate-600 mb-1">
-            Taqsimot turi (G.1-jadval)
-          </label>
-          <select
-            value={dist}
-            onChange={(e) => handleDistChange(e.target.value as "normal" | "rectangular")}
-            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-          >
-            <option value="normal">Normal taqsimot (G.1-jadval)</option>
-            <option value="rectangular">To‘g‘ri burchakli taqsimot (G.1 izoh)</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-xs font-semibold text-slate-600 mb-1">
-            Ishonchlilik darajasi p va qamrov koeffitsienti k
-          </label>
-          <select
-            value={prob}
-            onChange={(e) => setProb(e.target.value)}
-            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
-          >
-            {table.map((row) => (
-              <option key={row.p} value={String(row.p)}>
-                {row.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={handleSave}
-            className="px-4 py-2 rounded-xl bg-sky-600 text-white text-sm font-bold hover:bg-sky-700"
-          >
-            Saqlash
-          </button>
-          {saved && <span className="text-xs font-semibold text-emerald-700">✔ Saqlandi</span>}
-        </div>
-      </div>
-    </div>
+    </Page>
   );
 }

@@ -1,8 +1,13 @@
 import { Router } from "express";
 import { z } from "zod";
-import { calcControlChart } from "../../../shared/src/index";
+import {
+  calcControlChart,
+  evaluateEquipmentVerification,
+  evaluateMethodVerification,
+} from "../../../shared/src/index";
 import { prisma } from "../lib/prisma";
-import { AuthRequest, logAudit, requireAuth, requireRoles } from "../middleware/auth";
+import { nextNumber } from "../lib/numbering";
+import { AuthRequest, labOf, logAudit, requireAuth, requireRoles } from "../middleware/auth";
 import { canReview, canWrite, makeVerifyToken } from "../utils/auth";
 
 const router = Router();
@@ -16,20 +21,93 @@ function safeJson<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-async function nextNumber(prefix: "VR-EQ" | "VR-ME", count: number) {
-  const year = new Date().getFullYear();
-  const rand = Math.floor(10 + Math.random() * 89);
-  return `${prefix}-${year}-${String(count + 1).padStart(4, "0")}-${rand}`;
+const equipmentPoint = z.object({
+  nominal: z.string(),
+  readings: z.string(),
+  referenceU: z.string().default(""),
+  referenceK: z.string().default("2"),
+  resolution: z.string().default(""),
+  mpe: z.string(),
+  mpeMode: z.enum(["abs", "pct"]).default("abs"),
+});
+
+const equipmentVerificationSchema = z.object({
+  type: z.enum(["MULTIPOINT", "COMPARISON"]).default("MULTIPOINT"),
+  date: z.string().optional(),
+  criteria: z
+    .object({ rule: z.enum(["SIMPLE", "GUARD_BAND", "ILAC_G8"]).default("GUARD_BAND") })
+    .default({}),
+  data: z.object({
+    points: z.array(equipmentPoint).optional(),
+    comp: z
+      .object({
+        xLab: z.string(),
+        xRef: z.string(),
+        uLab: z.string().default(""),
+        uRef: z.string().default(""),
+        sigmaPt: z.string().default(""),
+      })
+      .optional(),
+  }),
+  conclusionNote: z.string().default(""),
+});
+
+const text = z.string().optional();
+const methodVerificationSchema = z.object({
+  methodTemplateId: z.string().nullable().optional(),
+  methodStandard: z.string().default(""),
+  analyte: z.string().default(""),
+  matrix: z.string().default(""),
+  date: z.string().optional(),
+  blocks: z.object({
+    repText: text,
+    groupsText: text,
+    trueText: text,
+    muRef: text,
+    uRef: text,
+    calText: text,
+    blankText: text,
+  }),
+  criteria: z
+    .object({
+      sigmaR: text,
+      maxRsdPct: text,
+      maxRsdIpPct: text,
+      recMin: text,
+      recMax: text,
+      minR2: text,
+      maxLoq: text,
+      maxUPct: text,
+    })
+    .default({}),
+  conclusionNote: z.string().default(""),
+});
+
+async function assertOwnTemplate(req: AuthRequest, id: string | null | undefined) {
+  if (!id) return;
+  const found = await prisma.formulaTemplate.findFirst({
+    where: { id, OR: [{ laboratoryId: labOf(req) }, { laboratoryId: null }] },
+  });
+  if (!found) throw new Error("Usul shabloni topilmadi");
+}
+
+/** Workflow guard: returns an error message when the transition is not allowed. */
+function transitionError(action: string, status: string): string | null {
+  if (action === "submit" && status !== "DRAFT") return "Faqat qoralama tekshiruvga yuboriladi";
+  if ((action === "approve" || action === "reject") && status !== "REVIEW") {
+    return "Hujjat tekshiruvda emas";
+  }
+  return null;
 }
 
 // =========================================================================
 // EQUIPMENT VERIFICATIONS
 // =========================================================================
-router.get("/verifications/equipment", requireAuth, async (req, res) => {
+router.get("/verifications/equipment", requireAuth, async (req: AuthRequest, res) => {
   try {
     const equipmentId = typeof req.query.equipmentId === "string" ? req.query.equipmentId : undefined;
     const items = await prisma.equipmentVerification.findMany({
-      where: equipmentId ? { equipmentId } : undefined,
+      where: { laboratoryId: labOf(req), equipmentId },
       orderBy: { createdAt: "desc" },
       include: {
         equipment: { select: { id: true, code: true, name: true, serialNumber: true, unit: true, status: true } },
@@ -50,10 +128,10 @@ router.get("/verifications/equipment", requireAuth, async (req, res) => {
   }
 });
 
-router.get("/verifications/equipment/:id", requireAuth, async (req, res) => {
+router.get("/verifications/equipment/:id", requireAuth, async (req: AuthRequest, res) => {
   const id = String(req.params.id);
-  const item = await prisma.equipmentVerification.findUnique({
-    where: { id },
+  const item = await prisma.equipmentVerification.findFirst({
+    where: { id, laboratoryId: labOf(req) },
     include: {
       equipment: true,
       performedBy: { select: { id: true, fullName: true, category: true, role: true } },
@@ -76,23 +154,16 @@ router.post("/verifications/equipment", requireAuth, async (req: AuthRequest, re
     return res.status(403).json({ ok: false, error: "Ruxsat yo‘q" });
   }
   try {
-    const p = z
-      .object({
-        equipmentId: z.string().min(1),
-        type: z.enum(["MULTIPOINT", "CONTROL_CHECK", "COMPARISON"]).default("MULTIPOINT"),
-        date: z.string().optional(),
-        criteria: z.any().default({}),
-        data: z.any().default({}),
-        result: z.any().optional().nullable(),
-        conclusion: z.enum(["YAROQLI", "YAROQSIZ", "SHARTLI"]).default("YAROQLI"),
-        conclusionNote: z.string().default(""),
-      })
-      .parse(req.body);
-
-    const count = await prisma.equipmentVerification.count();
-    const number = await nextNumber("VR-EQ", count);
+    const p = equipmentVerificationSchema.extend({ equipmentId: z.string().min(1) }).parse(req.body);
+    const equipment = await prisma.equipmentCatalog.findFirst({
+      where: { id: p.equipmentId, laboratoryId: labOf(req) },
+    });
+    if (!equipment) return res.status(404).json({ ok: false, error: "Uskuna topilmadi" });
+    const { result, conclusion } = evaluateEquipmentVerification(p.type, p.criteria, p.data);
+    const number = await nextNumber(labOf(req), "equipmentVerification");
     const created = await prisma.equipmentVerification.create({
       data: {
+        laboratoryId: labOf(req),
         number,
         equipmentId: p.equipmentId,
         type: p.type,
@@ -100,8 +171,8 @@ router.post("/verifications/equipment", requireAuth, async (req: AuthRequest, re
         performedById: req.user?.sub,
         criteriaJson: JSON.stringify(p.criteria),
         dataJson: JSON.stringify(p.data),
-        resultJson: p.result ? JSON.stringify(p.result) : null,
-        conclusion: p.conclusion,
+        resultJson: JSON.stringify(result),
+        conclusion,
         conclusionNote: p.conclusionNote,
         status: "DRAFT",
         verifyToken: makeVerifyToken(),
@@ -134,32 +205,23 @@ router.put("/verifications/equipment/:id", requireAuth, async (req: AuthRequest,
     return res.status(403).json({ ok: false, error: "Ruxsat yo‘q" });
   }
   const id = String(req.params.id);
-  const existing = await prisma.equipmentVerification.findUnique({ where: { id } });
+  const existing = await prisma.equipmentVerification.findFirst({ where: { id, laboratoryId: labOf(req) } });
   if (!existing) return res.status(404).json({ ok: false, error: "Topilmadi" });
-  if (existing.status === "APPROVED" && req.user?.role !== "ADMIN") {
-    return res.status(403).json({ ok: false, error: "Tasdiqlangan hujjatni tahrirlab bo‘lmaydi" });
+  if (existing.status !== "DRAFT") {
+    return res.status(409).json({ ok: false, error: "Faqat qoralama holatidagi hujjat tahrirlanadi" });
   }
   try {
-    const p = z
-      .object({
-        date: z.string().optional(),
-        type: z.enum(["MULTIPOINT", "CONTROL_CHECK", "COMPARISON"]).optional(),
-        criteria: z.any().optional(),
-        data: z.any().optional(),
-        result: z.any().optional().nullable(),
-        conclusion: z.enum(["YAROQLI", "YAROQSIZ", "SHARTLI"]).optional(),
-        conclusionNote: z.string().optional(),
-      })
-      .parse(req.body);
+    const p = equipmentVerificationSchema.parse(req.body);
+    const { result, conclusion } = evaluateEquipmentVerification(p.type, p.criteria, p.data);
     const updated = await prisma.equipmentVerification.update({
       where: { id },
       data: {
         date: p.date,
         type: p.type,
-        criteriaJson: p.criteria !== undefined ? JSON.stringify(p.criteria) : undefined,
-        dataJson: p.data !== undefined ? JSON.stringify(p.data) : undefined,
-        resultJson: p.result !== undefined ? JSON.stringify(p.result) : undefined,
-        conclusion: p.conclusion,
+        criteriaJson: JSON.stringify(p.criteria),
+        dataJson: JSON.stringify(p.data),
+        resultJson: JSON.stringify(result),
+        conclusion,
         conclusionNote: p.conclusionNote,
       },
       include: { equipment: true },
@@ -187,11 +249,13 @@ router.put("/verifications/equipment/:id", requireAuth, async (req: AuthRequest,
 router.post("/verifications/equipment/:id/:action", requireAuth, async (req: AuthRequest, res) => {
   const id = String(req.params.id);
   const action = String(req.params.action);
-  const existing = await prisma.equipmentVerification.findUnique({
-    where: { id },
+  const existing = await prisma.equipmentVerification.findFirst({
+    where: { id, laboratoryId: labOf(req) },
     include: { equipment: true },
   });
   if (!existing) return res.status(404).json({ ok: false, error: "Topilmadi" });
+  const blocked = transitionError(action, existing.status);
+  if (blocked) return res.status(409).json({ ok: false, error: blocked });
 
   if (action === "submit") {
     if (!canWrite(req.user?.role)) return res.status(403).json({ ok: false, error: "Ruxsat yo‘q" });
@@ -253,10 +317,10 @@ router.post("/verifications/equipment/:id/:action", requireAuth, async (req: Aut
 
   if (action === "duplicate") {
     if (!canWrite(req.user?.role)) return res.status(403).json({ ok: false, error: "Ruxsat yo‘q" });
-    const count = await prisma.equipmentVerification.count();
     const copy = await prisma.equipmentVerification.create({
       data: {
-        number: await nextNumber("VR-EQ", count),
+        laboratoryId: labOf(req),
+        number: await nextNumber(labOf(req), "equipmentVerification"),
         equipmentId: existing.equipmentId,
         type: existing.type,
         date: new Date().toISOString().slice(0, 10),
@@ -279,9 +343,10 @@ router.post("/verifications/equipment/:id/:action", requireAuth, async (req: Aut
 // =========================================================================
 // METHOD VERIFICATIONS
 // =========================================================================
-router.get("/verifications/method", requireAuth, async (_req, res) => {
+router.get("/verifications/method", requireAuth, async (req: AuthRequest, res) => {
   try {
     const items = await prisma.methodVerification.findMany({
+      where: { laboratoryId: labOf(req) },
       orderBy: { createdAt: "desc" },
       include: {
         methodTemplate: { select: { id: true, key: true, name: true, formula: true } },
@@ -302,10 +367,10 @@ router.get("/verifications/method", requireAuth, async (_req, res) => {
   }
 });
 
-router.get("/verifications/method/:id", requireAuth, async (req, res) => {
+router.get("/verifications/method/:id", requireAuth, async (req: AuthRequest, res) => {
   const id = String(req.params.id);
-  const item = await prisma.methodVerification.findUnique({
-    where: { id },
+  const item = await prisma.methodVerification.findFirst({
+    where: { id, laboratoryId: labOf(req) },
     include: {
       methodTemplate: true,
       performedBy: { select: { id: true, fullName: true, category: true, role: true } },
@@ -326,24 +391,14 @@ router.get("/verifications/method/:id", requireAuth, async (req, res) => {
 router.post("/verifications/method", requireAuth, async (req: AuthRequest, res) => {
   if (!canWrite(req.user?.role)) return res.status(403).json({ ok: false, error: "Ruxsat yo‘q" });
   try {
-    const p = z
-      .object({
-        methodTemplateId: z.string().nullable().optional(),
-        methodStandard: z.string().default(""),
-        analyte: z.string().default(""),
-        matrix: z.string().default(""),
-        date: z.string().optional(),
-        blocks: z.any().default({}),
-        criteria: z.any().default({}),
-        result: z.any().optional().nullable(),
-        conclusion: z.enum(["MUVOFIQ", "MUVOFIQ_EMAS", "SHARTLI"]).default("MUVOFIQ"),
-        conclusionNote: z.string().default(""),
-      })
-      .parse(req.body);
-    const count = await prisma.methodVerification.count();
+    const p = methodVerificationSchema.parse(req.body);
+    await assertOwnTemplate(req, p.methodTemplateId);
+    const result = evaluateMethodVerification(p.blocks, p.criteria);
+    const conclusion = result.conclusion;
     const created = await prisma.methodVerification.create({
       data: {
-        number: await nextNumber("VR-ME", count),
+        laboratoryId: labOf(req),
+        number: await nextNumber(labOf(req), "methodVerification"),
         methodTemplateId: p.methodTemplateId || null,
         methodStandard: p.methodStandard,
         analyte: p.analyte,
@@ -352,8 +407,8 @@ router.post("/verifications/method", requireAuth, async (req: AuthRequest, res) 
         performedById: req.user?.sub,
         blocksJson: JSON.stringify(p.blocks),
         criteriaJson: JSON.stringify(p.criteria),
-        resultJson: p.result ? JSON.stringify(p.result) : null,
-        conclusion: p.conclusion,
+        resultJson: JSON.stringify(result),
+        conclusion,
         conclusionNote: p.conclusionNote,
         status: "DRAFT",
         verifyToken: makeVerifyToken(),
@@ -383,38 +438,27 @@ router.post("/verifications/method", requireAuth, async (req: AuthRequest, res) 
 router.put("/verifications/method/:id", requireAuth, async (req: AuthRequest, res) => {
   if (!canWrite(req.user?.role)) return res.status(403).json({ ok: false, error: "Ruxsat yo‘q" });
   const id = String(req.params.id);
-  const existing = await prisma.methodVerification.findUnique({ where: { id } });
+  const existing = await prisma.methodVerification.findFirst({ where: { id, laboratoryId: labOf(req) } });
   if (!existing) return res.status(404).json({ ok: false, error: "Topilmadi" });
-  if (existing.status === "APPROVED" && req.user?.role !== "ADMIN") {
-    return res.status(403).json({ ok: false, error: "Tasdiqlangan hujjatni tahrirlab bo‘lmaydi" });
+  if (existing.status !== "DRAFT") {
+    return res.status(409).json({ ok: false, error: "Faqat qoralama holatidagi hujjat tahrirlanadi" });
   }
   try {
-    const p = z
-      .object({
-        methodTemplateId: z.string().nullable().optional(),
-        methodStandard: z.string().optional(),
-        analyte: z.string().optional(),
-        matrix: z.string().optional(),
-        date: z.string().optional(),
-        blocks: z.any().optional(),
-        criteria: z.any().optional(),
-        result: z.any().optional().nullable(),
-        conclusion: z.enum(["MUVOFIQ", "MUVOFIQ_EMAS", "SHARTLI"]).optional(),
-        conclusionNote: z.string().optional(),
-      })
-      .parse(req.body);
+    const p = methodVerificationSchema.parse(req.body);
+    await assertOwnTemplate(req, p.methodTemplateId);
+    const result = evaluateMethodVerification(p.blocks, p.criteria);
     const updated = await prisma.methodVerification.update({
       where: { id },
       data: {
-        methodTemplateId: p.methodTemplateId === undefined ? undefined : p.methodTemplateId || null,
+        methodTemplateId: p.methodTemplateId || null,
         methodStandard: p.methodStandard,
         analyte: p.analyte,
         matrix: p.matrix,
         date: p.date,
-        blocksJson: p.blocks !== undefined ? JSON.stringify(p.blocks) : undefined,
-        criteriaJson: p.criteria !== undefined ? JSON.stringify(p.criteria) : undefined,
-        resultJson: p.result !== undefined ? JSON.stringify(p.result) : undefined,
-        conclusion: p.conclusion,
+        blocksJson: JSON.stringify(p.blocks),
+        criteriaJson: JSON.stringify(p.criteria),
+        resultJson: JSON.stringify(result),
+        conclusion: result.conclusion,
         conclusionNote: p.conclusionNote,
       },
     });
@@ -436,8 +480,10 @@ router.put("/verifications/method/:id", requireAuth, async (req: AuthRequest, re
 router.post("/verifications/method/:id/:action", requireAuth, async (req: AuthRequest, res) => {
   const id = String(req.params.id);
   const action = String(req.params.action);
-  const existing = await prisma.methodVerification.findUnique({ where: { id } });
+  const existing = await prisma.methodVerification.findFirst({ where: { id, laboratoryId: labOf(req) } });
   if (!existing) return res.status(404).json({ ok: false, error: "Topilmadi" });
+  const blocked = transitionError(action, existing.status);
+  if (blocked) return res.status(409).json({ ok: false, error: blocked });
 
   if (action === "submit") {
     if (!canWrite(req.user?.role)) return res.status(403).json({ ok: false, error: "Ruxsat yo‘q" });
@@ -453,8 +499,8 @@ router.post("/verifications/method/:id/:action", requireAuth, async (req: AuthRe
     const now = new Date();
     const updated = await prisma.$transaction(async (tx) => {
       if (existing.methodTemplateId && existing.conclusion === "MUVOFIQ") {
-        await tx.formulaTemplate.update({
-          where: { id: existing.methodTemplateId },
+        await tx.formulaTemplate.updateMany({
+          where: { id: existing.methodTemplateId, laboratoryId: existing.laboratoryId },
           data: { verificationStatus: "VERIFIED", lastVerifiedAt: now },
         });
       }
@@ -486,10 +532,10 @@ router.post("/verifications/method/:id/:action", requireAuth, async (req: AuthRe
 
   if (action === "duplicate") {
     if (!canWrite(req.user?.role)) return res.status(403).json({ ok: false, error: "Ruxsat yo‘q" });
-    const count = await prisma.methodVerification.count();
     const copy = await prisma.methodVerification.create({
       data: {
-        number: await nextNumber("VR-ME", count),
+        laboratoryId: labOf(req),
+        number: await nextNumber(labOf(req), "methodVerification"),
         methodTemplateId: existing.methodTemplateId,
         methodStandard: existing.methodStandard,
         analyte: existing.analyte,
@@ -514,8 +560,9 @@ router.post("/verifications/method/:id/:action", requireAuth, async (req: AuthRe
 // =========================================================================
 // CONTROL SERIES & POINTS (Shewhart Control Charts)
 // =========================================================================
-router.get("/control-series", requireAuth, async (_req, res) => {
+router.get("/control-series", requireAuth, async (req: AuthRequest, res) => {
   const series = await prisma.controlSeries.findMany({
+    where: { equipment: { laboratoryId: labOf(req) } },
     orderBy: { createdAt: "desc" },
     include: {
       equipment: { select: { id: true, name: true, code: true, unit: true } },
@@ -538,6 +585,10 @@ router.post("/control-series", requireAuth, async (req: AuthRequest, res) => {
         baselineCount: z.number().int().min(2).default(10),
       })
       .parse(req.body);
+    const equipment = await prisma.equipmentCatalog.findFirst({
+      where: { id: p.equipmentId, laboratoryId: labOf(req) },
+    });
+    if (!equipment) return res.status(404).json({ ok: false, error: "Uskuna topilmadi" });
     const created = await prisma.controlSeries.create({
       data: {
         equipmentId: p.equipmentId,
@@ -559,8 +610,8 @@ router.post("/control-series/:id/points", requireAuth, async (req: AuthRequest, 
   if (!canWrite(req.user?.role)) return res.status(403).json({ ok: false, error: "Ruxsat yo‘q" });
   try {
     const id = String(req.params.id);
-    const series = await prisma.controlSeries.findUnique({
-      where: { id },
+    const series = await prisma.controlSeries.findFirst({
+      where: { id, equipment: { laboratoryId: labOf(req) } },
       include: { points: { orderBy: { createdAt: "asc" } } },
     });
     if (!series) return res.status(404).json({ ok: false, error: "Seriya topilmadi" });
@@ -600,8 +651,13 @@ router.post("/control-series/:id/points", requireAuth, async (req: AuthRequest, 
   }
 });
 
-router.delete("/control-series/:id", requireAuth, requireRoles("ADMIN", "METROLOGIST"), async (req, res) => {
-  await prisma.controlSeries.delete({ where: { id: String(req.params.id) } });
+router.delete("/control-series/:id", requireAuth, requireRoles("ADMIN", "METROLOGIST"), async (req: AuthRequest, res) => {
+  const id = String(req.params.id);
+  const { count } = await prisma.controlSeries.deleteMany({
+    where: { id, equipment: { laboratoryId: labOf(req) } },
+  });
+  if (!count) return res.status(404).json({ ok: false, error: "Seriya topilmadi" });
+  await logAudit({ userId: req.user?.sub, action: "DELETE", entityType: "ControlSeries", entityId: id });
   res.json({ ok: true });
 });
 

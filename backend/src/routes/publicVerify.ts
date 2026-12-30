@@ -20,6 +20,7 @@ router.get("/:token", async (req, res) => {
         normStd: true,
         status: true,
         approvedAt: true,
+        laboratory: { select: { name: true, accreditationNo: true } },
         lastResultJson: true,
       },
     });
@@ -41,6 +42,7 @@ router.get("/:token", async (req, res) => {
           status: proto.status,
           conclusion,
           approvedAt: proto.approvedAt,
+          laboratory: proto.laboratory,
         },
       });
     }
@@ -54,6 +56,7 @@ router.get("/:token", async (req, res) => {
         conclusion: true,
         status: true,
         approvedAt: true,
+        laboratory: { select: { name: true, accreditationNo: true } },
         equipment: { select: { name: true, serialNumber: true } },
       },
     });
@@ -68,6 +71,7 @@ router.get("/:token", async (req, res) => {
           status: eqVer.status,
           conclusion: eqVer.conclusion,
           approvedAt: eqVer.approvedAt,
+          laboratory: eqVer.laboratory,
         },
       });
     }
@@ -82,6 +86,7 @@ router.get("/:token", async (req, res) => {
         conclusion: true,
         status: true,
         approvedAt: true,
+        laboratory: { select: { name: true, accreditationNo: true } },
       },
     });
     if (meVer) {
@@ -95,6 +100,7 @@ router.get("/:token", async (req, res) => {
           status: meVer.status,
           conclusion: meVer.conclusion,
           approvedAt: meVer.approvedAt,
+          laboratory: meVer.laboratory,
         },
       });
     }

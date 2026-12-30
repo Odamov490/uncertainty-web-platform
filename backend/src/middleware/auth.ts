@@ -1,9 +1,25 @@
 import { NextFunction, Request, Response } from "express";
 import { prisma } from "../lib/prisma";
-import { JwtPayload, RoleType, verifyToken } from "../utils/auth";
+import { RoleType, canWrite, verifyToken } from "../utils/auth";
+
+export interface SessionUser {
+  sub: string;
+  email: string;
+  fullName: string;
+  role: RoleType;
+  category: string;
+  laboratoryId: string;
+  isPlatformAdmin: boolean;
+}
 
 export interface AuthRequest extends Request {
-  user?: JwtPayload;
+  user?: SessionUser;
+}
+
+/** Laboratory of the signed-in user; every tenant query must be scoped by it. */
+export function labOf(req: AuthRequest): string {
+  if (!req.user) throw new Error("Avtorizatsiya talab qilinadi");
+  return req.user.laboratoryId;
 }
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
@@ -26,14 +42,10 @@ export function extractToken(req: Request): string | null {
   }
   const cookies = parseCookies(req.headers.cookie);
   if (cookies.slm_token) return cookies.slm_token;
-  const queryToken = req.query?.token;
-  if (typeof queryToken === "string" && queryToken.trim()) {
-    return queryToken.trim();
-  }
   return null;
 }
 
-export function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
+export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
   const token = extractToken(req);
   if (!token) {
     return res.status(401).json({ ok: false, error: "Avtorizatsiya talab qilinadi" });
@@ -42,7 +54,44 @@ export function requireAuth(req: AuthRequest, res: Response, next: NextFunction)
   if (!payload) {
     return res.status(401).json({ ok: false, error: "Token yaroqsiz yoki muddati tugagan" });
   }
-  req.user = payload;
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: payload.sub },
+      include: { laboratory: { select: { status: true } } },
+    });
+    if (!user || !user.isActive) {
+      return res.status(401).json({ ok: false, error: "Hisob faol emas" });
+    }
+    if (user.laboratory.status === "SUSPENDED" && !user.isPlatformAdmin) {
+      return res.status(403).json({ ok: false, error: "Laboratoriya kabineti vaqtincha to‘xtatilgan" });
+    }
+    req.user = {
+      sub: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      role: user.role,
+      category: user.category,
+      laboratoryId: user.laboratoryId,
+      isPlatformAdmin: user.isPlatformAdmin,
+    };
+    next();
+  } catch (err) {
+    console.error("Auth lookup failed:", err);
+    res.status(500).json({ ok: false, error: "Server xatosi" });
+  }
+}
+
+export function requireWrite(req: AuthRequest, res: Response, next: NextFunction) {
+  if (!canWrite(req.user?.role)) {
+    return res.status(403).json({ ok: false, error: "Ushbu amal uchun ruxsat yetarli emas" });
+  }
+  next();
+}
+
+export function requirePlatformAdmin(req: AuthRequest, res: Response, next: NextFunction) {
+  if (!req.user?.isPlatformAdmin) {
+    return res.status(403).json({ ok: false, error: "Faqat platforma administratori uchun" });
+  }
   next();
 }
 
@@ -61,40 +110,50 @@ export function requireRoles(...roles: RoleType[]) {
   };
 }
 
-// Simple in-memory sliding-window rate limiter for login
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
-
-export function loginRateLimit(req: Request, res: Response, next: NextFunction) {
-  const ip = req.ip || req.socket.remoteAddress || "unknown";
-  const now = Date.now();
+function rateLimit(maxAttempts: number) {
+  const attempts = new Map<string, { count: number; resetAt: number }>();
   const windowMs = 15 * 60 * 1000;
-  const maxAttempts = 20;
-  const entry = loginAttempts.get(ip);
-  if (!entry || entry.resetAt < now) {
-    loginAttempts.set(ip, { count: 1, resetAt: now + windowMs });
-    return next();
-  }
-  if (entry.count >= maxAttempts) {
-    return res.status(429).json({
-      ok: false,
-      error: "Juda ko‘p urinish. 15 daqiqadan keyin qayta urinib ko‘ring.",
-    });
-  }
-  entry.count++;
-  next();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const now = Date.now();
+    const entry = attempts.get(ip);
+    if (!entry || entry.resetAt < now) {
+      attempts.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (entry.count >= maxAttempts) {
+      return res.status(429).json({
+        ok: false,
+        error: "Juda ko‘p urinish. 15 daqiqadan keyin qayta urinib ko‘ring.",
+      });
+    }
+    entry.count++;
+    next();
+  };
 }
+
+export const loginRateLimit = rateLimit(20);
+export const registerRateLimit = rateLimit(10);
 
 export async function logAudit(params: {
   protocolId?: string | null;
   userId?: string | null;
+  laboratoryId?: string | null;
   action: string;
   entityType: string;
   entityId: string;
   details?: unknown;
 }) {
   try {
+    const laboratoryId =
+      params.laboratoryId ??
+      (params.userId
+        ? (await prisma.user.findUnique({ where: { id: params.userId }, select: { laboratoryId: true } }))
+            ?.laboratoryId
+        : null);
     await prisma.auditLog.create({
       data: {
+        laboratoryId: laboratoryId ?? null,
         protocolId: params.protocolId ?? null,
         userId: params.userId ?? null,
         action: params.action,

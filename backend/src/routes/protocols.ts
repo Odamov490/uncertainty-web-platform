@@ -3,16 +3,17 @@ import { Router } from "express";
 import { z } from "zod";
 import {
   CATEGORY_RANK,
+  CorrelationPair,
   EquipmentItem,
-  FORMULA_PRESETS,
   GumCalculationResult,
   calculateGum,
   parseNum,
 } from "../../../shared/src/index";
 import { prisma } from "../lib/prisma";
-import { AuthRequest, logAudit, requireAuth, requireRoles } from "../middleware/auth";
+import { nextNumber } from "../lib/numbering";
+import { AuthRequest, labOf, logAudit, requireAuth, requireWrite } from "../middleware/auth";
 import { generateProtocolPdfBuffer } from "../services/pdfService";
-import { makeVerifyToken } from "../utils/auth";
+import { canReview, canWrite, makeVerifyToken } from "../utils/auth";
 
 const router = Router();
 
@@ -23,6 +24,7 @@ const executorSchema = z.object({
 });
 
 const equipmentSchema = z.object({
+  id: z.string().optional(),
   param: z.string(),
   name: z.string(),
   range: z.string().default(""),
@@ -44,11 +46,20 @@ const protocolPayloadSchema = z.object({
   meta: z.record(z.any()).default({}),
   equipment: z.array(equipmentSchema).default([]),
   rows: z.array(z.record(z.union([z.string(), z.number()]))).default([]),
-  correlations: z.array(z.object({ v1: z.string(), v2: z.string() })).default([]),
+  correlations: z.array(
+      z.object({
+        v1: z.string(),
+        v2: z.string(),
+        r: z.number().min(-1).max(1).nullable().optional(),
+        auto: z.boolean().optional(),
+      })
+    ).default([]),
   executors: z.array(executorSchema).default([]),
   normMin: z.string().default(""),
   normMax: z.string().default(""),
   precisionMode: z.union([z.literal("auto"), z.string(), z.number()]).default("auto"),
+  coverageDistribution: z.enum(["normal", "rectangular"]).optional(),
+  coverageProbability: z.number().min(50).max(100).optional(),
   verification: z.any().optional().nullable(),
 });
 
@@ -68,10 +79,12 @@ function tryCalculateResult(payload: {
   variables: string[];
   meta: Record<string, any>;
   rows: Array<Record<string, string | number>>;
-  correlations: Array<{ v1: string; v2: string }>;
+  correlations: CorrelationPair[];
   normMin: string;
   normMax: string;
   precisionMode: string;
+  coverageDistribution: string;
+  coverageProbability: number;
 }): GumCalculationResult | null {
   try {
     if (!payload.variables.length || !payload.rows.length) return null;
@@ -107,6 +120,8 @@ function tryCalculateResult(payload: {
       normMin: Number.isFinite(normMin as number) ? normMin : null,
       normMax: Number.isFinite(normMax as number) ? normMax : null,
       precisionMode: Number.isFinite(precisionMode as number) ? precisionMode : "auto",
+      coverageDistribution: payload.coverageDistribution === "rectangular" ? "rectangular" : "normal",
+      coverageProbability: payload.coverageProbability,
     });
   } catch {
     return null;
@@ -150,7 +165,9 @@ function serializeProtocol(p: any) {
     precisionMode: p.precisionMode,
     calcMode: p.calcMode || "gum",
     coverageProbability: p.coverageProbability || 95.45,
+    coverageDistribution: p.coverageDistribution || "normal",
     version: p.version || 1,
+    revisions: p.revisions || [],
     verifyToken: p.verifyToken || null,
     verification: safeJsonParse<any>(p.verificationJson, null),
     lastResult: safeJsonParse<GumCalculationResult | null>(p.lastResultJson, null),
@@ -171,20 +188,13 @@ function serializeProtocol(p: any) {
   };
 }
 
-async function generateProtocolCode(): Promise<string> {
-  const year = new Date().getFullYear();
-  const count = await prisma.protocol.count();
-  const rand = Math.floor(100 + Math.random() * 900);
-  return `SLM-${year}-${String(count + 1).padStart(4, "0")}-${rand}`;
-}
-
 router.get("/", requireAuth, async (req: AuthRequest, res) => {
   try {
     const status = typeof req.query.status === "string" ? req.query.status.toUpperCase() : "";
     const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
     const mine = req.query.mine === "1" || req.query.mine === "true";
 
-    const where: any = {};
+    const where: any = { laboratoryId: labOf(req) };
     if (["DRAFT", "REVIEW", "APPROVED", "ARCHIVED"].includes(status)) {
       where.status = status as ProtocolStatus;
     }
@@ -238,11 +248,11 @@ router.get("/", requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-router.get("/:id", requireAuth, async (req, res) => {
+router.get("/:id", requireAuth, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
-    const item = await prisma.protocol.findUnique({
-      where: { id },
+    const item = await prisma.protocol.findFirst({
+      where: { id, laboratoryId: labOf(req) },
       include: {
         measurements: { orderBy: { rowIndex: "asc" } },
         executors: { orderBy: { rank: "asc" } },
@@ -254,6 +264,10 @@ router.get("/:id", requireAuth, async (req, res) => {
           take: 25,
           include: { user: { select: { id: true, fullName: true, role: true } } },
         },
+        revisions: {
+          orderBy: { version: "desc" },
+          select: { id: true, version: true, reason: true, createdAt: true },
+        },
       },
     });
     if (!item) return res.status(404).json({ ok: false, error: "Bayonnoma topilmadi" });
@@ -263,16 +277,20 @@ router.get("/:id", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: AuthRequest, res) => {
+router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
   try {
-    const defaultPreset = FORMULA_PRESETS[0];
     const parsed = protocolPayloadSchema.parse(req.body || {});
-    const variables = parsed.variables.length ? parsed.variables : defaultPreset.variables;
-    const rows = parsed.rows.length ? parsed.rows : defaultPreset.rows;
-    const meta = Object.keys(parsed.meta).length ? parsed.meta : defaultPreset.meta;
-    const equipment = parsed.equipment.length ? parsed.equipment : defaultPreset.equipment;
+    const { variables, meta, equipment } = parsed;
+    const rows = parsed.rows.length
+      ? parsed.rows
+      : [Object.fromEntries(variables.map((v) => [v, ""]))];
     const precisionMode = String(parsed.precisionMode || "auto");
+    const lab = await prisma.laboratory.findUniqueOrThrow({ where: { id: labOf(req) } });
+    const coverageDistribution = parsed.coverageDistribution ?? lab.coverageDistribution;
+    const coverageProbability = parsed.coverageProbability ?? lab.coverageProbability;
     const lastResult = tryCalculateResult({
+      coverageDistribution,
+      coverageProbability,
       resultSymbol: parsed.resultSymbol,
       resultUnit: parsed.resultUnit,
       formula: parsed.formula,
@@ -285,9 +303,12 @@ router.post("/", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: Aut
       precisionMode,
     });
 
-    const code = await generateProtocolCode();
+    const code = await nextNumber(labOf(req), "protocol");
     const created = await prisma.protocol.create({
       data: {
+        laboratoryId: labOf(req),
+        coverageDistribution,
+        coverageProbability,
         code,
         date: parsed.date || new Date().toISOString().slice(0, 10),
         product: parsed.product,
@@ -350,21 +371,25 @@ router.post("/", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: Aut
   }
 });
 
-router.put("/:id", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: AuthRequest, res) => {
+router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
-    const existing = await prisma.protocol.findUnique({ where: { id } });
+    const existing = await prisma.protocol.findFirst({ where: { id, laboratoryId: labOf(req) } });
     if (!existing) return res.status(404).json({ ok: false, error: "Bayonnoma topilmadi" });
-    if (existing.status === "APPROVED" && req.user?.role !== "ADMIN") {
-      return res.status(403).json({
+    if (existing.status !== "DRAFT") {
+      return res.status(409).json({
         ok: false,
-        error: "Tasdiqlangan bayonnomani faqat ADMIN tahrirlashi mumkin",
+        error: "Faqat qoralama tahrirlanadi. Tasdiqlangan bayonnoma uchun yangi versiya oching.",
       });
     }
 
     const parsed = protocolPayloadSchema.parse(req.body || {});
     const precisionMode = String(parsed.precisionMode || "auto");
+    const coverageDistribution = parsed.coverageDistribution ?? existing.coverageDistribution;
+    const coverageProbability = parsed.coverageProbability ?? existing.coverageProbability;
     const lastResult = tryCalculateResult({
+      coverageDistribution,
+      coverageProbability,
       resultSymbol: parsed.resultSymbol,
       resultUnit: parsed.resultUnit,
       formula: parsed.formula,
@@ -384,6 +409,9 @@ router.put("/:id", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: A
       return tx.protocol.update({
         where: { id },
         data: {
+          coverageDistribution,
+          coverageProbability,
+          equipmentSnapshotJson: JSON.stringify(parsed.equipment),
           date: parsed.date || existing.date,
           product: parsed.product,
           normStd: parsed.normStd,
@@ -448,11 +476,11 @@ router.put("/:id", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: A
   }
 });
 
-router.post("/:id/duplicate", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: AuthRequest, res) => {
+router.post("/:id/duplicate", requireAuth, requireWrite, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
-    const src = await prisma.protocol.findUnique({
-      where: { id },
+    const src = await prisma.protocol.findFirst({
+      where: { id, laboratoryId: labOf(req) },
       include: {
         measurements: { orderBy: { rowIndex: "asc" } },
         executors: { orderBy: { rank: "asc" } },
@@ -460,9 +488,15 @@ router.post("/:id/duplicate", requireAuth, requireRoles("ADMIN", "ENGINEER"), as
     });
     if (!src) return res.status(404).json({ ok: false, error: "Bayonnoma topilmadi" });
 
-    const code = await generateProtocolCode();
+    const code = await nextNumber(labOf(req), "protocol");
     const copy = await prisma.protocol.create({
       data: {
+        laboratoryId: labOf(req),
+        coverageDistribution: src.coverageDistribution,
+        coverageProbability: src.coverageProbability,
+        calcMode: src.calcMode,
+        equipmentSnapshotJson: src.equipmentSnapshotJson,
+        verifyToken: makeVerifyToken(),
         code,
         date: new Date().toISOString().slice(0, 10),
         product: src.product ? `${src.product} (nusxa)` : "Nusxa bayonnoma",
@@ -523,21 +557,55 @@ router.post("/:id/duplicate", requireAuth, requireRoles("ADMIN", "ENGINEER"), as
 router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
-    const { status } = z
-      .object({ status: z.enum(["DRAFT", "REVIEW", "APPROVED", "ARCHIVED"]) })
+    const { status, reason } = z
+      .object({
+        status: z.enum(["DRAFT", "REVIEW", "APPROVED", "ARCHIVED"]),
+        reason: z.string().trim().default(""),
+      })
       .parse(req.body);
-    const existing = await prisma.protocol.findUnique({ where: { id } });
+    const existing = await prisma.protocol.findFirst({ where: { id, laboratoryId: labOf(req) } });
     if (!existing) return res.status(404).json({ ok: false, error: "Bayonnoma topilmadi" });
 
     const role = req.user!.role;
-    if (status === "REVIEW" && !["ADMIN", "ENGINEER"].includes(role)) {
-      return res.status(403).json({ ok: false, error: "Tekshiruvga yuborish uchun ruxsat yo‘q" });
+    const isOwner = existing.createdById === req.user!.sub;
+    const allowed: Record<string, boolean> = {
+      "DRAFT>REVIEW": canWrite(role),
+      "REVIEW>APPROVED": canReview(role),
+      "REVIEW>DRAFT": canReview(role) || isOwner,
+      "APPROVED>DRAFT": canReview(role),
+      "DRAFT>ARCHIVED": role === "ADMIN",
+      "REVIEW>ARCHIVED": role === "ADMIN",
+      "APPROVED>ARCHIVED": role === "ADMIN",
+    };
+    const transition = `${existing.status}>${status}`;
+    if (!(transition in allowed)) {
+      return res.status(409).json({ ok: false, error: "Bu holatga o‘tkazib bo‘lmaydi" });
     }
-    if (status === "APPROVED" && !["ADMIN", "REVIEWER"].includes(role)) {
-      return res.status(403).json({ ok: false, error: "Tasdiqlash faqat REVIEWER yoki ADMIN uchun" });
+    if (!allowed[transition]) {
+      return res.status(403).json({ ok: false, error: "Ushbu amal uchun ruxsat yetarli emas" });
     }
-    if (status === "ARCHIVED" && role !== "ADMIN") {
-      return res.status(403).json({ ok: false, error: "Arxivlash faqat ADMIN uchun" });
+    if (status === "APPROVED" && !existing.lastResultJson) {
+      return res.status(409).json({ ok: false, error: "Hisoblanmagan bayonnomani tasdiqlab bo‘lmaydi" });
+    }
+
+    const newRevision = transition === "APPROVED>DRAFT";
+    if (newRevision && reason.length < 3) {
+      return res.status(400).json({ ok: false, error: "Yangi versiya ochish sababini yozing" });
+    }
+    if (newRevision) {
+      const snapshot = await prisma.protocol.findUniqueOrThrow({
+        where: { id },
+        include: { measurements: true, executors: true },
+      });
+      await prisma.protocolRevision.create({
+        data: {
+          protocolId: id,
+          version: existing.version,
+          snapshotJson: JSON.stringify(snapshot),
+          changedById: req.user!.sub,
+          reason,
+        },
+      });
     }
 
     const updated = await prisma.protocol.update({
@@ -545,8 +613,12 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
       data: {
         status,
         updatedById: req.user?.sub,
-        reviewedById: status === "APPROVED" ? req.user?.sub : existing.reviewedById,
-        approvedAt: status === "APPROVED" ? new Date() : existing.approvedAt,
+        version: newRevision ? { increment: 1 } : undefined,
+        reviewedById:
+          status === "APPROVED" ? req.user?.sub : newRevision ? null : existing.reviewedById,
+        approvedById:
+          status === "APPROVED" ? req.user?.sub : newRevision ? null : existing.approvedById,
+        approvedAt: status === "APPROVED" ? new Date() : newRevision ? null : existing.approvedAt,
       },
       include: {
         measurements: { orderBy: { rowIndex: "asc" } },
@@ -558,6 +630,10 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
           take: 25,
           include: { user: { select: { id: true, fullName: true, role: true } } },
         },
+        revisions: {
+          orderBy: { version: "desc" },
+          select: { id: true, version: true, reason: true, createdAt: true },
+        },
       },
     });
 
@@ -567,7 +643,7 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
       action: `STATUS_${status}`,
       entityType: "Protocol",
       entityId: updated.id,
-      details: { from: existing.status, to: status },
+      details: { from: existing.status, to: status, ...(reason ? { reason } : {}) },
     });
 
     res.json({ ok: true, data: serializeProtocol(updated) });
@@ -579,16 +655,19 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
 router.get("/:id/pdf", requireAuth, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
-    const item = await prisma.protocol.findUnique({
-      where: { id },
+    const item = await prisma.protocol.findFirst({
+      where: { id, laboratoryId: labOf(req) },
       include: {
         measurements: { orderBy: { rowIndex: "asc" } },
         executors: { orderBy: { rank: "asc" } },
+        laboratory: true,
       },
     });
     if (!item) return res.status(404).json({ ok: false, error: "Bayonnoma topilmadi" });
 
     const pdfBuffer = await generateProtocolPdfBuffer({
+      laboratory: item.laboratory,
+      version: item.version,
       code: item.code,
       date: item.date,
       product: item.product,
@@ -628,13 +707,19 @@ router.get("/:id/pdf", requireAuth, async (req: AuthRequest, res) => {
 router.delete("/:id", requireAuth, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
-    const existing = await prisma.protocol.findUnique({ where: { id } });
+    const existing = await prisma.protocol.findFirst({ where: { id, laboratoryId: labOf(req) } });
     if (!existing) return res.status(404).json({ ok: false, error: "Bayonnoma topilmadi" });
 
     const isOwnerDraft =
       existing.createdById === req.user?.sub && existing.status === "DRAFT";
     if (req.user?.role !== "ADMIN" && !isOwnerDraft) {
       return res.status(403).json({ ok: false, error: "O‘chirish uchun ruxsat yo‘q" });
+    }
+    if (existing.status === "APPROVED" || existing.version > 1) {
+      return res.status(409).json({
+        ok: false,
+        error: "Tasdiqlangan bayonnoma o‘chirilmaydi, uni arxivlang",
+      });
     }
 
     await prisma.protocol.delete({ where: { id } });

@@ -1,149 +1,101 @@
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { EXECUTOR_CATEGORIES } from "@shared/index";
+import { Alert, Field, btn, inputClass } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 
-export function LoginPage() {
-  const { login, register } = useAuth();
+export function LoginPage({ mode }: { mode: "login" | "register" }) {
+  const { user, login, register } = useAuth();
   const navigate = useNavigate();
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("admin@s-lab.uz");
-  const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
-  const [category, setCategory] = useState<string>(EXECUTOR_CATEGORIES[2]);
+  const [form, setForm] = useState({
+    laboratoryName: "",
+    laboratoryCode: "",
+    accreditationNo: "",
+    fullName: "",
+    category: EXECUTOR_CATEGORIES[0] as string,
+    email: "",
+    password: "",
+  });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+    setForm({ ...form, [k]: e.target.value });
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  if (user && !busy) return <Navigate to="/dashboard" replace />;
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setBusy(true);
     try {
       if (mode === "login") {
-        await login(email, password);
+        await login(form.email, form.password);
+        navigate("/dashboard");
       } else {
-        await register({ email, password, fullName, category });
+        await register(form);
+        navigate("/laboratory");
       }
-      navigate("/protocols");
     } catch (err: any) {
       setError(err?.message || "Xatolik yuz berdi");
-    } finally {
       setBusy(false);
     }
   };
 
+  const isLogin = mode === "login";
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-100 via-sky-50 to-emerald-50 p-4">
-      <div className="w-full max-w-md bg-white border border-slate-300 rounded-2xl shadow-lg p-7 space-y-5">
-        <div className="text-center space-y-1">
-          <h1 className="text-xl font-extrabold text-slate-900">
-            Universal Noaniqlik Platformasi
-          </h1>
-          <p className="text-xs text-slate-500">
-            ISO/IEC Guide 98-3 &middot; ILAC-G8:09/2019 &middot; Ko‘p foydalanuvchili tizim
-          </p>
+    <div className="min-h-screen bg-slate-100 flex flex-col items-center px-4 py-10">
+      <Link to="/" className="font-extrabold text-xl text-[#0d3560] mb-6">SLM Noaniqlik</Link>
+      <div className={`w-full ${isLogin ? "max-w-md" : "max-w-xl"} bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5`}>
+        <div>
+          <h1 className="text-xl font-extrabold">{isLogin ? "Kabinetga kirish" : "Laboratoriya kabinetini ochish"}</h1>
+          {!isLogin && (
+            <p className="text-sm text-slate-500 mt-1">
+              Siz kabinet administratori bo‘lasiz. Xodimlaringizni keyin o‘zingiz qo‘shasiz.
+            </p>
+          )}
         </div>
-
-        <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl">
-          <button
-            type="button"
-            onClick={() => {
-              setMode("login");
-              setError("");
-            }}
-            className={`py-1.5 rounded-lg text-sm font-semibold ${
-              mode === "login" ? "bg-white shadow text-slate-900" : "text-slate-500"
-            }`}
-          >
-            Kirish
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode("register");
-              setError("");
-            }}
-            className={`py-1.5 rounded-lg text-sm font-semibold ${
-              mode === "register" ? "bg-white shadow text-slate-900" : "text-slate-500"
-            }`}
-          >
-            Ro‘yxatdan o‘tish
-          </button>
-        </div>
-
-        {error && (
-          <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
-            {error}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          {mode === "register" && (
+        <Alert>{error}</Alert>
+        <form onSubmit={submit} className="space-y-4">
+          {!isLogin && (
             <>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Ism familiya
-                </label>
-                <input
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Karimov S.F."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Toifa / lavozim
-                </label>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                >
-                  {EXECUTOR_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+              <Field label="Laboratoriya nomi">
+                <input required value={form.laboratoryName} onChange={set("laboratoryName")} className={inputClass} />
+              </Field>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <Field label="Qisqa kod" hint="Hujjat raqamida chiqadi: SLM-2026-0001">
+                  <input required pattern="[A-Za-z0-9]{2,8}" maxLength={8} title="2–8 ta lotin harfi yoki raqam" value={form.laboratoryCode} onChange={(e) => setForm({ ...form, laboratoryCode: e.target.value.toUpperCase() })} className={`${inputClass} font-mono`} />
+                </Field>
+                <Field label="Akkreditatsiya raqami (ixtiyoriy)">
+                  <input value={form.accreditationNo} onChange={set("accreditationNo")} className={inputClass} />
+                </Field>
+                <Field label="Ism-familiyangiz">
+                  <input required autoComplete="name" value={form.fullName} onChange={set("fullName")} className={inputClass} />
+                </Field>
+                <Field label="Lavozim">
+                  <select value={form.category} onChange={set("category")} className={inputClass}>
+                    {EXECUTOR_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+                  </select>
+                </Field>
               </div>
             </>
           )}
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Email</label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Parol</label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={busy}
-            className="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm disabled:opacity-60"
-          >
-            {busy ? "Yuklanmoqda..." : mode === "login" ? "Tizimga kirish" : "Akkaunt yaratish"}
+          <Field label="Email">
+            <input type="email" required autoComplete="email" value={form.email} onChange={set("email")} className={inputClass} />
+          </Field>
+          <Field label="Parol" hint={isLogin ? undefined : "Kamida 8 belgi"}>
+            <input type="password" required minLength={isLogin ? undefined : 8} autoComplete={isLogin ? "current-password" : "new-password"} value={form.password} onChange={set("password")} className={inputClass} />
+          </Field>
+          <button type="submit" disabled={busy} className={`${btn.primary} w-full !py-2.5`}>
+            {busy ? "Kuting..." : isLogin ? "Kirish" : "Kabinet ochish"}
           </button>
         </form>
-
-        <div className="border-t border-slate-200 pt-3 text-[11px] text-slate-500 space-y-1">
-          <div className="font-semibold text-slate-700">Seed demo hisoblar:</div>
-          <div className="font-mono">admin@s-lab.uz &middot; reviewer@s-lab.uz &middot; engineer@s-lab.uz &middot; viewer@s-lab.uz</div>
-          <div>Standart parol: <span className="font-mono font-semibold">Lab2026!</span></div>
-        </div>
+        <p className="text-sm text-slate-600">
+          {isLogin ? (
+            <>Laboratoriyangiz hali yo‘qmi? <Link to="/register" className="font-semibold text-sky-800 underline">Kabinet oching</Link></>
+          ) : (
+            <>Kabinetingiz bormi? <Link to="/login" className="font-semibold text-sky-800 underline">Kiring</Link></>
+          )}
+        </p>
       </div>
     </div>
   );

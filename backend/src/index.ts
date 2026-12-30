@@ -1,16 +1,17 @@
+import "dotenv/config";
 import cors from "cors";
-import dotenv from "dotenv";
 import express from "express";
 import authRouter from "./routes/auth";
 import calculationsRouter from "./routes/calculations";
 import dashboardRouter from "./routes/dashboard";
 import equipmentRouter from "./routes/equipment";
+import laboratoryRouter from "./routes/laboratory";
+import platformRouter from "./routes/platform";
+import proficiencyRouter from "./routes/proficiency";
 import protocolsRouter from "./routes/protocols";
 import publicVerifyRouter from "./routes/publicVerify";
 import templatesRouter from "./routes/templates";
 import verificationsRouter from "./routes/verifications";
-
-dotenv.config();
 
 const app = express();
 app.set("trust proxy", 1);
@@ -50,10 +51,17 @@ app.use("/api/calc", calculationsRouter);
 app.use("/api/equipment", equipmentRouter);
 app.use("/api/templates", templatesRouter);
 app.use("/api/protocols", protocolsRouter);
+app.use("/api/laboratory", laboratoryRouter);
+app.use("/api/platform", platformRouter);
+app.use("/api/proficiency", proficiencyRouter);
 app.use("/api/verify", publicVerifyRouter);
 app.use("/api", verificationsRouter);
 app.use("/api", dashboardRouter);
 
-app.listen(PORT, () => {
-  console.log(`Backend running on http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Backend running on http://localhost:${PORT}`);
+  });
+}
+
+export default app;

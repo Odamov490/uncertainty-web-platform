@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
-import { AuthRequest, logAudit, requireAuth, requireRoles } from "../middleware/auth";
+import { AuthRequest, labOf, logAudit, requireAuth, requireRoles, requireWrite } from "../middleware/auth";
 
 const router = Router();
 
@@ -42,14 +42,19 @@ function serializeTemplate(t: any) {
     normMin: t.normMin,
     normMax: t.normMax,
     isSystem: t.isSystem,
+    verificationStatus: t.verificationStatus,
+    lastVerifiedAt: t.lastVerifiedAt,
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
   };
 }
 
-router.get("/", requireAuth, async (_req, res) => {
+const OWN_ONLY = "Tizim shablonini o‘zgartirib bo‘lmaydi yoki shablon topilmadi";
+
+router.get("/", requireAuth, async (req: AuthRequest, res) => {
   try {
     const items = await prisma.formulaTemplate.findMany({
+      where: { OR: [{ laboratoryId: labOf(req) }, { laboratoryId: null }] },
       orderBy: [{ isSystem: "desc" }, { name: "asc" }],
     });
     res.json({ ok: true, data: items.map(serializeTemplate) });
@@ -58,11 +63,12 @@ router.get("/", requireAuth, async (_req, res) => {
   }
 });
 
-router.post("/", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: AuthRequest, res) => {
+router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
   try {
     const p = templateSchema.parse(req.body);
     const created = await prisma.formulaTemplate.create({
       data: {
+        laboratoryId: labOf(req),
         key: p.key.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_"),
         name: p.name.trim(),
         description: p.description,
@@ -94,10 +100,12 @@ router.post("/", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: Aut
   }
 });
 
-router.put("/:id", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: AuthRequest, res) => {
+router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
     const p = templateSchema.partial().parse(req.body);
+    const own = await prisma.formulaTemplate.findFirst({ where: { id, laboratoryId: labOf(req) } });
+    if (!own) return res.status(404).json({ ok: false, error: OWN_ONLY });
     const updated = await prisma.formulaTemplate.update({
       where: { id },
       data: {
@@ -132,6 +140,8 @@ router.put("/:id", requireAuth, requireRoles("ADMIN", "ENGINEER"), async (req: A
 router.delete("/:id", requireAuth, requireRoles("ADMIN"), async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
+    const own = await prisma.formulaTemplate.findFirst({ where: { id, laboratoryId: labOf(req) } });
+    if (!own) return res.status(404).json({ ok: false, error: OWN_ONLY });
     await prisma.formulaTemplate.delete({ where: { id } });
     await logAudit({
       userId: req.user?.sub,
