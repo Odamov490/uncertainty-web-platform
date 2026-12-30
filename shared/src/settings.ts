@@ -28,6 +28,8 @@ export interface LaboratorySettings {
   confirmationTypes: ConfirmationType[];
   reminderDays: number[];
   documentForms: Partial<Record<DocumentKind, DocumentForm>>;
+  /** Days a method verification stays valid; 0 = no limit. */
+  methodVerificationDays: number;
 }
 
 // Intervals are placeholders for the metrologist to set, not normative values.
@@ -40,4 +42,5 @@ export const DEFAULT_SETTINGS: LaboratorySettings = {
   ],
   reminderDays: [30, 7],
   documentForms: {},
+  methodVerificationDays: 0,
 };

@@ -11,7 +11,12 @@ import {
 } from "../../../shared/src/index";
 import { prisma } from "../lib/prisma";
 import { nextNumber } from "../lib/numbering";
+import { assertRefs, paging } from "../lib/crud";
+import { refId } from "../lib/fields";
+import { conflict, errorHandler, forbidden } from "../lib/http";
 import { AuthRequest, labOf, logAudit, requireAuth, requireWrite } from "../middleware/auth";
+import { notify } from "../services/notify";
+import { protocolWarnings } from "../services/warnings";
 import { generateProtocolPdfBuffer } from "../services/pdfService";
 import { canReview, canWrite, makeVerifyToken } from "../utils/auth";
 
@@ -63,7 +68,11 @@ const protocolPayloadSchema = z.object({
   coverageDistribution: z.enum(["normal", "rectangular"]).optional(),
   coverageProbability: z.number().min(50).max(100).optional(),
   verification: z.any().optional().nullable(),
+  templateId: refId,
+  normDocumentId: refId,
+  methodDocumentId: refId,
 });
+const protocolRefs = { templateId: "formulaTemplate", normDocumentId: "normativeDocument", methodDocumentId: "normativeDocument" };
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
@@ -83,6 +92,20 @@ async function usedEquipment(laboratoryId: string, items: Array<{ id?: string }>
     select: { id: true },
   });
   return own.map((e) => ({ equipmentId: e.id }));
+}
+
+/** Identity and certificate of the instruments as they were on the day of approval. */
+async function equipmentSnapshot(protocolId: string, equipmentJson: string): Promise<string> {
+  const used = await prisma.protocolEquipment.findMany({ where: { protocolId }, include: { equipment: true } });
+  const byId = new Map(used.map((u) => [u.equipmentId, u.equipment]));
+  return JSON.stringify(
+    safeJsonParse<EquipmentItem[]>(equipmentJson, []).map((e) => {
+      const eq = e.id ? byId.get(e.id) : undefined;
+      return eq
+        ? { ...e, code: eq.code, serialNumber: eq.serialNumber, certificateNo: eq.certificateNo, calibratedAt: eq.calibratedAt, validUntil: eq.validUntil, status: eq.status }
+        : e;
+    })
+  );
 }
 
 function tryCalculateResult(payload: {
@@ -167,6 +190,10 @@ function serializeProtocol(p: any) {
     product: p.product,
     normStd: p.normStd,
     methodStd: p.methodStd,
+    templateId: p.templateId,
+    normDocumentId: p.normDocumentId,
+    methodDocumentId: p.methodDocumentId,
+    overrideReason: p.overrideReason,
     status: p.status,
     resultSymbol: p.resultSymbol,
     resultUnit: p.resultUnit,
@@ -213,7 +240,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res) => {
     const mine = req.query.mine === "1" || req.query.mine === "true";
 
     const where: any = { laboratoryId: labOf(req) };
-    if (["DRAFT", "REVIEW", "APPROVED", "ARCHIVED"].includes(status)) {
+    if (["DRAFT", "REVIEW", "APPROVED", "ARCHIVED", "CANCELLED"].includes(status)) {
       where.status = status as ProtocolStatus;
     }
     if (mine && req.user) {
@@ -232,7 +259,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res) => {
     const items = await prisma.protocol.findMany({
       where,
       orderBy: { updatedAt: "desc" },
-      take: 100,
+      ...paging(req),
       include: {
         createdBy: { select: { id: true, fullName: true, email: true, role: true } },
         executors: { orderBy: { rank: "asc" } },
@@ -261,8 +288,8 @@ router.get("/", requireAuth, async (req: AuthRequest, res) => {
         updatedAt: p.updatedAt,
       })),
     });
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: err?.message || "DB xatosi" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
@@ -289,9 +316,9 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res) => {
       },
     });
     if (!item) return res.status(404).json({ ok: false, error: "Bayonnoma topilmadi" });
-    res.json({ ok: true, data: serializeProtocol(item) });
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: err?.message || "DB xatosi" });
+    res.json({ ok: true, data: { ...serializeProtocol(item), ...(await protocolWarnings(item.id)) } });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
@@ -299,6 +326,7 @@ router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
   try {
     const parsed = protocolPayloadSchema.parse(req.body || {});
     const { variables, meta, equipment } = parsed;
+    await assertRefs(req, parsed, protocolRefs);
     const rows = parsed.rows.length
       ? parsed.rows
       : [Object.fromEntries(variables.map((v) => [v, ""]))];
@@ -334,6 +362,9 @@ router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
         coverageDistribution,
         coverageProbability,
         usedEquipment: { create: await usedEquipment(labOf(req), equipment) },
+        templateId: parsed.templateId,
+        normDocumentId: parsed.normDocumentId,
+        methodDocumentId: parsed.methodDocumentId,
         code,
         date: parsed.date || new Date().toISOString().slice(0, 10),
         product: parsed.product,
@@ -391,8 +422,8 @@ router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
     });
 
     res.status(201).json({ ok: true, data: serializeProtocol(created) });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Saqlashda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
@@ -407,8 +438,10 @@ router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
         error: "Faqat qoralama tahrirlanadi. Tasdiqlangan bayonnoma uchun yangi versiya oching.",
       });
     }
+    if (!canReview(req.user!.role) && existing.createdById !== req.user!.sub) throw forbidden();
 
     const parsed = protocolPayloadSchema.parse(req.body || {});
+    await assertRefs(req, parsed, protocolRefs);
     const precisionMode = String(parsed.precisionMode || "auto");
     const calcMode = parsed.calcMode ?? existing.calcMode;
     const coverageMethod = parsed.coverageMethod ?? existing.coverageMethod;
@@ -442,6 +475,9 @@ router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
           calcMode,
           coverageMethod,
           usedEquipment: { deleteMany: {}, create: used },
+          templateId: parsed.templateId,
+          normDocumentId: parsed.normDocumentId,
+          methodDocumentId: parsed.methodDocumentId,
           coverageDistribution,
           coverageProbability,
           equipmentSnapshotJson: JSON.stringify(parsed.equipment),
@@ -503,9 +539,9 @@ router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
       entityId: updated.id,
     });
 
-    res.json({ ok: true, data: serializeProtocol(updated) });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Yangilashda xato" });
+    res.json({ ok: true, data: { ...serializeProtocol(updated), ...(await protocolWarnings(id)) } });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
@@ -526,6 +562,9 @@ router.post("/:id/duplicate", requireAuth, requireWrite, async (req: AuthRequest
       data: {
         laboratoryId: labOf(req),
         coverageMethod: src.coverageMethod,
+        templateId: src.templateId,
+        normDocumentId: src.normDocumentId,
+        methodDocumentId: src.methodDocumentId,
         usedEquipment: {
           create: await usedEquipment(labOf(req), safeJsonParse<EquipmentItem[]>(src.equipmentJson, [])),
         },
@@ -586,8 +625,8 @@ router.post("/:id/duplicate", requireAuth, requireWrite, async (req: AuthRequest
     });
 
     res.status(201).json({ ok: true, data: serializeProtocol(copy) });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Nusxalashda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
@@ -596,7 +635,7 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
     const id = String(req.params.id);
     const { status, reason } = z
       .object({
-        status: z.enum(["DRAFT", "REVIEW", "APPROVED", "ARCHIVED"]),
+        status: z.enum(["DRAFT", "REVIEW", "APPROVED", "ARCHIVED", "CANCELLED"]),
         reason: z.string().trim().default(""),
       })
       .parse(req.body);
@@ -606,10 +645,13 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
     const role = req.user!.role;
     const isOwner = existing.createdById === req.user!.sub;
     const allowed: Record<string, boolean> = {
-      "DRAFT>REVIEW": canWrite(role),
+      "DRAFT>REVIEW": canReview(role) || (canWrite(role) && isOwner),
       "REVIEW>APPROVED": canReview(role),
       "REVIEW>DRAFT": canReview(role) || isOwner,
       "APPROVED>DRAFT": canReview(role),
+      "DRAFT>CANCELLED": canReview(role),
+      "REVIEW>CANCELLED": canReview(role),
+      "APPROVED>CANCELLED": canReview(role),
       "DRAFT>ARCHIVED": role === "ADMIN",
       "REVIEW>ARCHIVED": role === "ADMIN",
       "APPROVED>ARCHIVED": role === "ADMIN",
@@ -625,12 +667,25 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
       return res.status(409).json({ ok: false, error: "Hisoblanmagan bayonnomani tasdiqlab bo‘lmaydi" });
     }
 
+    if (status === "CANCELLED" && reason.length < 3) {
+      return res.status(400).json({ ok: false, error: "Bekor qilish sababini yozing" });
+    }
+    let snapshot: string | undefined;
+    if (status === "APPROVED") {
+      const { warnings } = await protocolWarnings(id);
+      const blocked = warnings.filter((w) => w.code === "EQUIPMENT_BLOCKED");
+      if (blocked.length && reason.length < 3) {
+        throw conflict(`${blocked.map((w) => w.message).join("; ")}. Baribir tasdiqlash uchun sababini yozing.`, "BLOCKED_EQUIPMENT");
+      }
+      snapshot = await equipmentSnapshot(id, existing.equipmentJson);
+    }
+
     const newRevision = transition === "APPROVED>DRAFT";
     if (newRevision && reason.length < 3) {
       return res.status(400).json({ ok: false, error: "Yangi versiya ochish sababini yozing" });
     }
     if (newRevision) {
-      const snapshot = await prisma.protocol.findUniqueOrThrow({
+      const before = await prisma.protocol.findUniqueOrThrow({
         where: { id },
         include: { measurements: true, executors: true },
       });
@@ -638,7 +693,7 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
         data: {
           protocolId: id,
           version: existing.version,
-          snapshotJson: JSON.stringify(snapshot),
+          snapshotJson: JSON.stringify(before),
           changedById: req.user!.sub,
           reason,
         },
@@ -649,6 +704,8 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
       where: { id },
       data: {
         status,
+        equipmentSnapshotJson: snapshot,
+        overrideReason: status === "APPROVED" ? reason : newRevision ? "" : undefined,
         updatedById: req.user?.sub,
         version: newRevision ? { increment: 1 } : undefined,
         reviewedById:
@@ -674,6 +731,15 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
       },
     });
 
+    if (status === "REVIEW") {
+      await notify(labOf(req), { type: "REVIEW", title: `Tekshiruvga yuborildi: ${updated.code}`, body: updated.product, link: `/protocols/${id}` });
+    } else if (transition === "REVIEW>DRAFT" || status === "APPROVED") {
+      await notify(
+        labOf(req),
+        { type: "REVIEW", title: `${status === "APPROVED" ? "Tasdiqlandi" : "Qaytarildi"}: ${updated.code}`, body: reason, link: `/protocols/${id}` },
+        { userIds: [existing.createdById], reviewers: false }
+      );
+    }
     await logAudit({
       protocolId: updated.id,
       userId: req.user?.sub,
@@ -683,9 +749,9 @@ router.post("/:id/status", requireAuth, async (req: AuthRequest, res) => {
       details: { from: existing.status, to: status, ...(reason ? { reason } : {}) },
     });
 
-    res.json({ ok: true, data: serializeProtocol(updated) });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Holatni o‘zgartirishda xato" });
+    res.json({ ok: true, data: { ...serializeProtocol(updated), ...(await protocolWarnings(id)) } });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
@@ -736,8 +802,8 @@ router.get("/:id/pdf", requireAuth, async (req: AuthRequest, res) => {
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="Bayonnoma_${slug}.pdf"`);
     res.send(pdfBuffer);
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: err?.message || "PDF yaratishda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
@@ -768,8 +834,8 @@ router.delete("/:id", requireAuth, async (req: AuthRequest, res) => {
       details: { code: existing.code },
     });
     res.json({ ok: true });
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: err?.message || "O‘chirishda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 

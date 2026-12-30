@@ -3,6 +3,8 @@ import { z } from "zod";
 import { evaluateProficiency } from "../../../shared/src/index";
 import { prisma } from "../lib/prisma";
 import { nextNumber } from "../lib/numbering";
+import { errorHandler } from "../lib/http";
+import { notify } from "../services/notify";
 import { AuthRequest, labOf, logAudit, requireAuth, requireRoles, requireWrite } from "../middleware/auth";
 
 const router = Router();
@@ -52,6 +54,7 @@ router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
         dataJson: JSON.stringify(data),
         resultJson: JSON.stringify(result),
         conclusion: result.conclusion,
+        actionStatus: result.conclusion === "QONIQARLI" ? "" : "OCHIQ",
         createdById: req.user?.sub,
       },
     });
@@ -62,29 +65,34 @@ router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
       entityId: created.id,
       details: { number: created.number, conclusion: created.conclusion },
     });
+    if (result.conclusion !== "QONIQARLI") {
+      await notify(labOf(req), { type: "PT", title: `Malaka sinovi ${result.conclusion.toLowerCase()}: ${created.number}`, body: `${p.provider}, ${p.analyte}`, link: "/proficiency" });
+    }
     res.status(201).json({ ok: true, data: serialize(created) });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.issues?.[0]?.message || err?.message || "Saqlashda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
 router.patch("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
-    const { correctiveAction } = z.object({ correctiveAction: z.string().trim() }).parse(req.body);
+    const change = z
+      .object({ correctiveAction: z.string().trim().max(4000).optional(), actionStatus: z.enum(["", "OCHIQ", "BAJARILMOQDA", "YOPILDI"]).optional() })
+      .parse(req.body);
     const existing = await prisma.proficiencyTest.findFirst({ where: { id, laboratoryId: labOf(req) } });
     if (!existing) return res.status(404).json({ ok: false, error: "Yozuv topilmadi" });
-    const updated = await prisma.proficiencyTest.update({ where: { id }, data: { correctiveAction } });
+    const updated = await prisma.proficiencyTest.update({ where: { id }, data: change });
     await logAudit({
       userId: req.user?.sub,
       action: "UPDATE",
       entityType: "ProficiencyTest",
       entityId: id,
-      details: { correctiveAction },
+      details: change,
     });
     res.json({ ok: true, data: serialize(updated) });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Yangilashda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 

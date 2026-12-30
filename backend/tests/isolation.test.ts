@@ -106,8 +106,8 @@ describe("laboratory isolation and workflow", () => {
     assert.equal((await call(B, "GET", "/auth/users")).data.length, 1);
     assert.ok((await call(B, "GET", "/audit")).data.every((l: any) => l.entityId === labB));
     const dash = (await call(B, "GET", "/dashboard")).data;
-    assert.equal(dash.counts.totalProtocols, 0);
-    assert.equal(dash.expiringEquipment.length, 0);
+    assert.equal(dash.totals.protocols, 0);
+    assert.equal(dash.dueEquipment.length, 0);
   });
 
   it("returns 404 for foreign records on every by-id route", async () => {
@@ -145,7 +145,7 @@ describe("laboratory isolation and workflow", () => {
       methodTemplateId: ids.tpl,
       blocks: { repText: "1 2" },
     });
-    assert.equal(foreignTemplate.status, 400);
+    assert.equal(foreignTemplate.status, 404);
     assert.equal((await call(B, "GET", "/platform/laboratories")).status, 403);
   });
 
@@ -166,7 +166,10 @@ describe("laboratory isolation and workflow", () => {
     assert.equal((await call(E, "POST", "/protocols", protocol)).status, 201);
     const url = `/protocols/${ids.proto}`;
     assert.equal((await call(A, "POST", `${url}/status`, { status: "APPROVED" })).status, 409);
-    assert.equal((await call(E, "POST", `${url}/status`, { status: "REVIEW" })).status, 200);
+    // An executor works only with their own documents.
+    assert.equal((await call(E, "POST", `${url}/status`, { status: "REVIEW" })).status, 403);
+    assert.equal((await call(E, "PUT", url, protocol)).status, 403);
+    assert.equal((await call(A, "POST", `${url}/status`, { status: "REVIEW" })).status, 200);
     assert.equal((await call(E, "POST", `${url}/status`, { status: "APPROVED" })).status, 403);
     assert.equal((await call(A, "POST", `${url}/status`, { status: "APPROVED" })).status, 200);
     assert.equal((await call(A, "PUT", url, protocol)).status, 409);

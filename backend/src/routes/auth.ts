@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { type Request, type Response, Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
@@ -75,18 +75,18 @@ const userCreateSchema = z.object({
   role: z.enum(["ADMIN", "METROLOGIST", "EXECUTOR", "ENGINEER", "REVIEWER", "VIEWER"]).default("EXECUTOR"),
 });
 
-function setAuthCookie(res: any, token: string) {
-  const isProd = process.env.NODE_ENV === "production";
+function setAuthCookie(req: Request, res: Response, token: string) {
   res.cookie("slm_token", token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: isProd,
+    // Behind Cloudflare and nginx this follows X-Forwarded-Proto; plain http in the local network still works.
+    secure: req.secure,
     maxAge: 7 * 24 * 60 * 60 * 1000,
     path: "/",
   });
 }
 
-router.post("/login", loginRateLimit, async (req, res) => {
+router.post("/login", ...loginRateLimit, async (req, res) => {
   try {
     const { email, password } = loginSchema.parse(req.body);
     const user = await prisma.user.findUnique({ where: { email: email.toLowerCase().trim() },
@@ -105,7 +105,7 @@ router.post("/login", loginRateLimit, async (req, res) => {
       role: user.role,
       category: user.category,
     });
-    setAuthCookie(res, token);
+    setAuthCookie(req, res, token);
     await logAudit({
       userId: user.id,
       action: "LOGIN",
@@ -129,8 +129,15 @@ router.post("/logout", (_req, res) => {
   res.json({ ok: true });
 });
 
+/** Whether new laboratories may sign up themselves; ALLOW_REGISTRATION=false turns it off. */
+const registrationOpen = () => process.env.ALLOW_REGISTRATION !== "false";
+router.get("/options", (_req, res) => {
+  res.json({ ok: true, data: { registration: registrationOpen() } });
+});
+
 router.post("/register", registerRateLimit, async (req, res) => {
   try {
+    if (!registrationOpen()) return res.status(403).json({ ok: false, error: "Ochiq ro‘yxatdan o‘tish yopilgan. Administratorga murojaat qiling." });
     const p = registerSchema.parse(req.body);
     if (await prisma.user.findUnique({ where: { email: p.email } })) {
       return res.status(409).json({ ok: false, error: "Bu email allaqachon ro‘yxatdan o‘tgan" });
@@ -158,7 +165,7 @@ router.post("/register", registerRateLimit, async (req, res) => {
       include: sessionInclude,
     });
     const token = signToken(user);
-    setAuthCookie(res, token);
+    setAuthCookie(req, res, token);
     await logAudit({
       userId: user.id,
       action: "REGISTER",
@@ -210,6 +217,16 @@ router.patch("/me", requireAuth, async (req: AuthRequest, res) => {
   } catch (err: any) {
     res.status(400).json({ ok: false, error: errorText(err, "Saqlashda xato") });
   }
+});
+
+/** Names for selection lists; available to every signed-in user of the laboratory. */
+router.get("/people", requireAuth, async (req: AuthRequest, res) => {
+  const people = await prisma.user.findMany({
+    where: { laboratoryId: labOf(req), isActive: true },
+    orderBy: { fullName: "asc" },
+    select: { id: true, fullName: true, category: true, role: true },
+  });
+  res.json({ ok: true, data: people });
 });
 
 router.get("/users", requireAuth, requireRoles("ADMIN"), async (req: AuthRequest, res) => {

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { errorHandler } from "../lib/http";
 import { prisma } from "../lib/prisma";
 import { AuthRequest, labOf, logAudit, requireAuth, requireRoles } from "../middleware/auth";
 
@@ -57,8 +58,8 @@ router.put("/", requireAuth, requireRoles("ADMIN"), async (req: AuthRequest, res
       details: { fields: Object.keys(data) },
     });
     res.json({ ok: true, data: lab });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Saqlashda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 

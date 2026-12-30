@@ -99,6 +99,16 @@ export interface MethodBlocksInput {
   uRef?: string;
   calText?: string;
   blankText?: string;
+  /** Proficiency test record used as block B7. */
+  proficiencyTestId?: string;
+}
+
+/** Result of a linked proficiency test, looked up by the caller. */
+export interface LinkedProficiency {
+  number: string;
+  z: number | null;
+  en: number | null;
+  conclusion: ProficiencyConclusion;
 }
 
 export interface MethodCriteriaInput {
@@ -123,14 +133,18 @@ export interface MethodEvaluation {
   b6: (Extract<ReturnType<typeof calcValidationUncertainty>, { ok: true }> & {
     compliant: boolean | null;
   }) | null;
+  b7: LinkedProficiency | null;
   noCriteria: string[];
+  /** What is missing for B6, when it could not be calculated. */
+  b6Missing: string[];
   conclusion: MethodConclusion;
 }
 
 /** Only blocks that have data are evaluated; blocks without criteria make the conclusion conditional. */
 export function evaluateMethodVerification(
   blocks: MethodBlocksInput,
-  criteria: MethodCriteriaInput
+  criteria: MethodCriteriaInput,
+  b7: LinkedProficiency | null = null
 ): MethodEvaluation {
   const repVals = parseNumberList(blocks.repText);
   const maxRsd = optional(criteria.maxRsdPct);
@@ -196,8 +210,16 @@ export function evaluateMethodVerification(
     if (r.ok) b6 = { ...r, compliant: maxU !== null ? r.UPct <= maxU : null };
   }
 
-  if (!b1 && !b2 && !b3 && !b4 && !b5) {
-    throw new Error("Kamida bitta blok (B1–B5) uchun ma’lumot kiriting");
+  const b6Missing: string[] = [];
+  if (!b6) {
+    if (!b1 && !b2) b6Missing.push("B1 yoki B2 (u_Rw uchun)");
+    if (!b3) b6Missing.push("B3: sertifikatlangan qiymat (siljish uchun)");
+    else if (muRef === 0) b6Missing.push("noldan farqli sertifikatlangan qiymat");
+    if (uRef === null) b6Missing.push("u_ref");
+  }
+
+  if (!b1 && !b2 && !b3 && !b4 && !b5 && !b7) {
+    throw new Error("Kamida bitta blok (B1–B5, B7) uchun ma’lumot kiriting");
   }
 
   const noCriteria: string[] = [];
@@ -207,7 +229,8 @@ export function evaluateMethodVerification(
   const failed =
     [b1, b2, b3, b4].some((b) => b && !b.compliant) ||
     b5?.compliant === false ||
-    b6?.compliant === false;
+    b6?.compliant === false ||
+    b7?.conclusion === "QONIQARSIZ";
   return {
     b1,
     b2,
@@ -215,8 +238,10 @@ export function evaluateMethodVerification(
     b4,
     b5,
     b6,
+    b7,
     noCriteria,
-    conclusion: failed ? "MUVOFIQ_EMAS" : noCriteria.length ? "SHARTLI" : "MUVOFIQ",
+    b6Missing,
+    conclusion: failed ? "MUVOFIQ_EMAS" : noCriteria.length || b7?.conclusion === "SHUBHALI" ? "SHARTLI" : "MUVOFIQ",
   };
 }
 

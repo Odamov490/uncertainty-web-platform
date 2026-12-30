@@ -110,11 +110,15 @@ export function requireRoles(...roles: RoleType[]) {
   };
 }
 
-function rateLimit(maxAttempts: number) {
+/** In-memory limiter; `key` decides who shares a counter. */
+export function rateLimit(maxAttempts: number, windowMs = 15 * 60 * 1000, key: (req: Request) => string = () => "") {
   const attempts = new Map<string, { count: number; resetAt: number }>();
-  const windowMs = 15 * 60 * 1000;
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of attempts) if (v.resetAt < now) attempts.delete(k);
+  }, windowMs).unref();
   return (req: Request, res: Response, next: NextFunction) => {
-    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const ip = `${req.ip || req.socket.remoteAddress || "unknown"}|${key(req)}`;
     const now = Date.now();
     const entry = attempts.get(ip);
     if (!entry || entry.resetAt < now) {
@@ -124,7 +128,7 @@ function rateLimit(maxAttempts: number) {
     if (entry.count >= maxAttempts) {
       return res.status(429).json({
         ok: false,
-        error: "Juda ko‘p urinish. 15 daqiqadan keyin qayta urinib ko‘ring.",
+        error: windowMs > 60000 ? "Juda ko‘p urinish. 15 daqiqadan keyin qayta urinib ko‘ring." : "So‘rovlar juda ko‘p. Bir daqiqadan keyin qayta urinib ko‘ring.",
       });
     }
     entry.count++;
@@ -132,7 +136,10 @@ function rateLimit(maxAttempts: number) {
   };
 }
 
-export const loginRateLimit = rateLimit(20);
+export const loginRateLimit = [
+  rateLimit(10, undefined, (req) => String(req.body?.email ?? "").trim().toLowerCase()),
+  rateLimit(60),
+];
 export const registerRateLimit = rateLimit(10);
 
 export async function logAudit(params: {

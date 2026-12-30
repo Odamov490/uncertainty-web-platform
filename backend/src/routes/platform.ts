@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { errorHandler } from "../lib/http";
 import { prisma } from "../lib/prisma";
 import { AuthRequest, logAudit, requireAuth, requirePlatformAdmin } from "../middleware/auth";
 
@@ -36,8 +37,8 @@ router.patch("/laboratories/:id", requireAuth, requirePlatformAdmin, async (req:
       entityId: id,
     });
     res.json({ ok: true, data: { id: lab.id, status: lab.status } });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Yangilashda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 

@@ -151,9 +151,16 @@ export interface ControlPointViolation {
   message: string;
 }
 
+export const CONTROL_RULES = {
+  R1_3S: "1 nuqta ±3s dan tashqarida",
+  R2_2OF3_2S: "3 tadan 2 tasi bir tomonda ±2s dan tashqarida",
+  R3_8_SIDE: "Ketma-ket 8 nuqta markaziy chiziqning bir tomonida (siljish)",
+  R4_6_DRIFT: "Ketma-ket 6 nuqta monoton o‘sadi yoki kamayadi (dreyf)",
+} as const;
+
 export function calcControlChart(
   values: number[],
-  options?: { center?: number; sd?: number; baselineCount?: number }
+  options?: { center?: number; sd?: number; baselineCount?: number; rules?: string[] }
 ) {
   const clean = values.filter(Number.isFinite);
   if (clean.length < 2) {
@@ -177,13 +184,13 @@ export function calcControlChart(
   const ucl3 = center + 3 * sd;
   const lcl3 = center - 3 * sd;
 
-  const violations: ControlPointViolation[] = [];
+  const found: ControlPointViolation[] = [];
 
   for (let i = 0; i < clean.length; i++) {
     const v = clean[i];
     // Rule 1: 1 point beyond 3s
     if (Math.abs(v - center) > 3 * sd) {
-      violations.push({
+      found.push({
         index: i,
         rule: "R1_3S",
         message: `${i + 1}-nuqta ±3s chegarasidan tashqarida`,
@@ -195,7 +202,7 @@ export function calcControlChart(
       const above2 = win.filter((x) => x > ucl2).length;
       const below2 = win.filter((x) => x < lcl2).length;
       if (above2 >= 2 || below2 >= 2) {
-        violations.push({
+        found.push({
           index: i,
           rule: "R2_2OF3_2S",
           message: `${i - 1}–${i + 1} nuqtalarda 3 tadan 2 tasi ±2s dan tashqarida`,
@@ -206,7 +213,7 @@ export function calcControlChart(
     if (i >= 7) {
       const win = clean.slice(i - 7, i + 1);
       if (win.every((x) => x > center) || win.every((x) => x < center)) {
-        violations.push({
+        found.push({
           index: i,
           rule: "R3_8_SIDE",
           message: `${i - 6}–${i + 1} nuqtalar markaziy chiziqning bir tomonida (siljish)`,
@@ -219,7 +226,7 @@ export function calcControlChart(
       const inc = win.every((x, idx) => idx === 0 || x > win[idx - 1]);
       const dec = win.every((x, idx) => idx === 0 || x < win[idx - 1]);
       if (inc || dec) {
-        violations.push({
+        found.push({
           index: i,
           rule: "R4_6_DRIFT",
           message: `${i - 4}–${i + 1} nuqtalar monoton ${inc ? "o‘sishda" : "kamayishda"} (dreyf)`,
@@ -228,6 +235,7 @@ export function calcControlChart(
     }
   }
 
+  const violations = options?.rules ? found.filter((v) => options.rules!.includes(v.rule)) : found;
   return {
     center,
     sd,

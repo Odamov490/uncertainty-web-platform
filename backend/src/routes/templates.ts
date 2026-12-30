@@ -1,6 +1,10 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
+import { assertRefs } from "../lib/crud";
+import { refId } from "../lib/fields";
+import { errorHandler, forbidden, notFound } from "../lib/http";
+import { canReview } from "../utils/auth";
 import { AuthRequest, labOf, logAudit, requireAuth, requireRoles, requireWrite } from "../middleware/auth";
 
 const router = Router();
@@ -18,10 +22,22 @@ const templateSchema = z.object({
   defaultMeta: z.record(z.any()).default({}),
   defaultEquipment: z.array(z.any()).default([]),
   defaultRows: z.array(z.record(z.any())).default([]),
-  defaultCorrelations: z.array(z.object({ v1: z.string(), v2: z.string() })).default([]),
+  defaultCorrelations: z.array(z.object({ v1: z.string(), v2: z.string(), r: z.number().min(-1).max(1).nullable().optional(), auto: z.boolean().optional() })).default([]),
   normMin: z.string().default(""),
   normMax: z.string().default(""),
+  normDocumentId: refId,
+  methodDocumentId: refId,
+  /** Quantity symbol → equipment id. */
+  equipmentMap: z.record(z.string()).default({}),
 });
+const templateRefs = { normDocumentId: "normativeDocument", methodDocumentId: "normativeDocument" };
+
+async function assertEquipment(req: AuthRequest, map?: Record<string, string>) {
+  const ids = [...new Set(Object.values(map ?? {}).filter(Boolean))];
+  if (ids.length && (await prisma.equipmentCatalog.count({ where: { id: { in: ids }, laboratoryId: labOf(req) } })) !== ids.length) {
+    throw notFound("Uskuna");
+  }
+}
 
 function serializeTemplate(t: any) {
   return {
@@ -41,6 +57,10 @@ function serializeTemplate(t: any) {
     defaultCorrelations: JSON.parse(t.defaultCorrelationsJson || "[]"),
     normMin: t.normMin,
     normMax: t.normMax,
+    normDocumentId: t.normDocumentId,
+    methodDocumentId: t.methodDocumentId,
+    equipmentMap: JSON.parse(t.equipmentMapJson || "{}"),
+    ownerId: t.ownerId,
     isSystem: t.isSystem,
     verificationStatus: t.verificationStatus,
     lastVerifiedAt: t.lastVerifiedAt,
@@ -57,15 +77,19 @@ router.get("/", requireAuth, async (req: AuthRequest, res) => {
       where: { OR: [{ laboratoryId: labOf(req) }, { laboratoryId: null }] },
       orderBy: [{ isSystem: "desc" }, { name: "asc" }],
     });
-    res.json({ ok: true, data: items.map(serializeTemplate) });
-  } catch (err: any) {
-    res.status(500).json({ ok: false, error: err?.message || "DB xatosi" });
+    // The laboratory's own copy replaces the shared template with the same key.
+    const own = new Set(items.filter((t) => t.laboratoryId).map((t) => t.key));
+    res.json({ ok: true, data: items.filter((t) => t.laboratoryId || !own.has(t.key)).map(serializeTemplate) });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
 router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
   try {
     const p = templateSchema.parse(req.body);
+    await assertRefs(req, p, templateRefs);
+    await assertEquipment(req, p.equipmentMap);
     const created = await prisma.formulaTemplate.create({
       data: {
         laboratoryId: labOf(req),
@@ -84,6 +108,10 @@ router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
         defaultCorrelationsJson: JSON.stringify(p.defaultCorrelations),
         normMin: p.normMin,
         normMax: p.normMax,
+        normDocumentId: p.normDocumentId,
+        methodDocumentId: p.methodDocumentId,
+        equipmentMapJson: JSON.stringify(p.equipmentMap),
+        ownerId: req.user?.sub,
         isSystem: false,
       },
     });
@@ -95,17 +123,23 @@ router.post("/", requireAuth, requireWrite, async (req: AuthRequest, res) => {
       details: { key: created.key, name: created.name },
     });
     res.status(201).json({ ok: true, data: serializeTemplate(created) });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Shablon yaratishda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
 router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
   try {
     const id = String(req.params.id);
-    const p = templateSchema.partial().parse(req.body);
+    const body = templateSchema.partial().parse(req.body);
+    const p = Object.fromEntries(Object.entries(body).filter(([k]) => k in req.body)) as typeof body;
+    await assertRefs(req, p, templateRefs);
+    await assertEquipment(req, p.equipmentMap);
     const own = await prisma.formulaTemplate.findFirst({ where: { id, laboratoryId: labOf(req) } });
     if (!own) return res.status(404).json({ ok: false, error: OWN_ONLY });
+    if (!canReview(req.user!.role) && own.ownerId !== req.user!.sub) throw forbidden();
+    // A different formula is a different method: the earlier verification no longer covers it.
+    const formulaChanged = p.formula !== undefined && p.formula !== own.formula;
     const updated = await prisma.formulaTemplate.update({
       where: { id },
       data: {
@@ -123,6 +157,10 @@ router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
         defaultCorrelationsJson: p.defaultCorrelations ? JSON.stringify(p.defaultCorrelations) : undefined,
         normMin: p.normMin,
         normMax: p.normMax,
+        normDocumentId: p.normDocumentId,
+        methodDocumentId: p.methodDocumentId,
+        equipmentMapJson: p.equipmentMap ? JSON.stringify(p.equipmentMap) : undefined,
+        verificationStatus: formulaChanged ? "NOT_VERIFIED" : undefined,
       },
     });
     await logAudit({
@@ -132,8 +170,8 @@ router.put("/:id", requireAuth, requireWrite, async (req: AuthRequest, res) => {
       entityId: updated.id,
     });
     res.json({ ok: true, data: serializeTemplate(updated) });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Shablon yangilashda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
@@ -150,8 +188,8 @@ router.delete("/:id", requireAuth, requireRoles("ADMIN"), async (req: AuthReques
       entityId: id,
     });
     res.json({ ok: true });
-  } catch (err: any) {
-    res.status(400).json({ ok: false, error: err?.message || "Shablon o‘chirishda xato" });
+  } catch (err) {
+    errorHandler(err, req, res, () => {});
   }
 });
 
