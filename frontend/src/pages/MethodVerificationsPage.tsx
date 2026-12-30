@@ -1,36 +1,28 @@
-import { useEffect, useState } from "react";
+import { Plus } from "lucide-react";
 import { Link } from "react-router-dom";
-import { Alert, Badge, DataTable, Page, btn, canWriteRole } from "../components/ui";
-import { useAuth } from "../context/AuthContext";
-import { listMeVerificationsApi } from "../services/api";
+import { StatusBadge, labelOf } from "../components/status";
+import { Button, DataTable, Page } from "../components/ui/index";
+import { useCan } from "../context/AuthContext";
+import { t } from "../i18n/uz";
+import { date } from "../lib/format";
+import { useApi } from "../lib/useApi";
 
-export function MethodVerificationsPage() {
-  const { user } = useAuth();
-  const [records, setRecords] = useState<any[]>([]);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    listMeVerificationsApi().then(setRecords).catch((e) => setError(e.message));
-  }, []);
+const T = t.verification;
+export default function MethodVerificationsPage() {
+  const can = useCan();
+  const { data, error, loading, reload } = useApi<any[]>("/verifications/method");
+  const add = can.write && <Button asChild variant="primary"><Link to="/verification/method/new"><Plus className="h-4 w-4" />{T.meNew}</Link></Button>;
   return (
-    <Page
-      title="Metod verifikatsiyasi"
-      lead="Laboratoriya standart metodni talab etilgan aniqlikda bajara olishini tasdiqlash (ISO/IEC 17025, 7.2.1.5-band)"
-      actions={canWriteRole(user?.role) && <Link to="/verification/method/new" className={btn.primary}>Yangi verifikatsiya</Link>}
-    >
-      <Alert>{error}</Alert>
-      <DataTable head={["Raqam", "Sana", "Metod", "Ko‘rsatkich", "Xulosa", "Holat", "Bajardi"]} empty="Hali verifikatsiya yo‘q." isEmpty={!records.length}>
-        {records.map((r) => (
-          <tr key={r.id}>
-            <td><Link to={`/verification/method/${r.id}`} className="font-mono font-bold text-sky-900 hover:underline">{r.number}</Link></td>
-            <td className="whitespace-nowrap">{r.date}</td>
-            <td className="font-semibold">{r.methodStandard || r.methodTemplate?.name || "—"}</td>
-            <td>{[r.analyte, r.matrix].filter(Boolean).join(", ") || "—"}</td>
-            <td><Badge code={r.conclusion} /></td>
-            <td><Badge code={r.status} /></td>
-            <td>{r.performedBy?.fullName || "—"}</td>
-          </tr>
-        ))}
-      </DataTable>
+    <Page title={T.meTitle} lead={T.meLead} actions={add}>
+      <DataTable
+        rows={data} error={error} loading={loading} onRetry={reload} href={(v) => `/verification/method/${v.id}`} exportName={T.meTitle} empty={{ title: T.meEmpty, hint: T.meEmptyHint, action: add }}
+        columns={[
+          { header: t.common.code, value: (v) => v.number, mono: true }, { header: t.common.date, value: (v) => v.date, cell: (v) => date(v.date), mono: true },
+          { header: T.method, value: (v) => v.methodTemplate?.name || v.methodStandard, cell: (v) => <span className="font-medium">{v.methodTemplate?.name || v.methodStandard}</span> }, { header: T.methodStandard, value: (v) => v.methodStandard, exportOnly: true },
+          { header: T.analyte, value: (v) => v.analyte }, { header: T.performer, value: (v) => v.performedBy?.fullName ?? "" },
+          { header: T.conclusion, value: (v) => labelOf(v.conclusion), cell: (v) => <StatusBadge code={v.conclusion} /> }, { header: t.common.status, value: (v) => labelOf(v.status), cell: (v) => <StatusBadge code={v.status} /> },
+        ]}
+      />
     </Page>
   );
 }

@@ -1,75 +1,70 @@
-import { useEffect, useState } from "react";
+import { PencilLine } from "lucide-react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Badge, Page } from "../components/ui";
-import { useAuth } from "../context/AuthContext";
-import { createProtocolApi, listTemplatesApi } from "../services/api";
-import type { FormulaTemplateItem } from "../types/platform";
+import { toast } from "sonner";
+import { MathView } from "../components/MathView";
+import { StatusBadge } from "../components/status";
+import { Alert, Checkbox, Page, SkeletonRows } from "../components/ui/index";
+import { useAuth, useCan } from "../context/AuthContext";
+import { t } from "../i18n/uz";
+import { api } from "../lib/api";
+import { today } from "../lib/format";
+import { useApi } from "../lib/useApi";
 
-export function NewProtocolPage() {
+const T = t.calc;
+export default function NewProtocolPage() {
   const { user } = useAuth();
+  const can = useCan();
   const navigate = useNavigate();
-  const [templates, setTemplates] = useState<FormulaTemplateItem[]>([]);
-  const [withSample, setWithSample] = useState(false);
-  const [error, setError] = useState("");
+  const { data, error } = useApi<any[]>("/templates");
+  const { data: equipment } = useApi<any[]>("/equipment");
+  const [sample, setSample] = useState(false);
   const [busy, setBusy] = useState(false);
+  if (!can.write) return <Page title={T.pickTitle}><Alert tone="info" title={t.common.noAccess}>{t.common.noAccessHint}</Alert></Page>;
 
-  useEffect(() => {
-    listTemplatesApi().then(setTemplates).catch((e) => setError(e.message));
-  }, []);
-
-  const create = async (t: FormulaTemplateItem | null) => {
+  const create = async (m: any | null) => {
     setBusy(true);
-    setError("");
-    const variables = t?.variables ?? ["x", "y"];
-    const blankRows = Array.from({ length: 3 }, () => Object.fromEntries(variables.map((v) => [v, ""])));
+    const variables: string[] = m?.variables ?? ["x", "y"];
+    // Instruments mapped to the method in the registry are filled in at once.
+    const mapped = Object.entries((m?.equipmentMap ?? {}) as Record<string, string>).flatMap(([param, id]) => {
+      const e = equipment?.find((x) => x.id === id);
+      return e ? [{ id: e.id, param, name: e.name, range: e.range, unit: e.unit, error: e.error, mode: e.mode, serialNumber: e.serialNumber }] : [];
+    });
+    const meta = { ...(m?.defaultMeta ?? {}) };
+    for (const e of mapped) meta[e.param] = { k: "2", ...meta[e.param], unit: e.unit || meta[e.param]?.unit || "", U: e.error, mode: e.mode };
     try {
-      const created = await createProtocolApi({
-        date: new Date().toLocaleDateString("sv-SE"),
-        normStd: t?.normStd ?? "",
-        methodStd: t?.methodStd ?? "",
-        resultSymbol: t?.resultSymbol ?? "X",
-        resultUnit: t?.resultUnit ?? "",
-        formula: t?.formula ?? "x/y",
-        variables,
-        meta: t?.defaultMeta ?? {},
-        equipment: withSample ? (t?.defaultEquipment ?? []) : [],
-        rows: withSample && t?.defaultRows.length ? t.defaultRows : blankRows,
-        correlations: t?.defaultCorrelations ?? [],
-        executors: user ? [{ cat: user.category, name: user.fullName }] : [],
-        normMin: t?.normMin ?? "",
-        normMax: t?.normMax ?? "",
+      const p = await api.post("/protocols", {
+        date: today(), normStd: m?.normStd ?? "", methodStd: m?.methodStd ?? "", templateId: m?.id ?? "", normDocumentId: m?.normDocumentId ?? "", methodDocumentId: m?.methodDocumentId ?? "",
+        resultSymbol: m?.resultSymbol ?? "X", resultUnit: m?.resultUnit ?? "", formula: m?.formula ?? "x/y", variables, meta,
+        equipment: mapped.length ? mapped : sample ? m?.defaultEquipment ?? [] : [],
+        rows: sample && m?.defaultRows?.length ? m.defaultRows : Array.from({ length: 3 }, () => Object.fromEntries(variables.map((v) => [v, ""]))),
+        correlations: m?.defaultCorrelations ?? [], executors: user ? [{ cat: user.category, name: user.fullName }] : [], normMin: m?.normMin ?? "", normMax: m?.normMax ?? "",
       });
-      navigate(`/protocols/${created.id}`, { replace: true });
+      navigate(`/protocols/${p.id}`, { replace: true });
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message);
       setBusy(false);
     }
   };
-
-  const card = "text-left bg-white border border-slate-200 rounded-xl p-5 hover:border-sky-700 disabled:opacity-60 space-y-2";
+  const card = "flex min-h-[128px] flex-col gap-2 rounded-xl border border-line bg-surface p-4 text-left transition-colors hover:border-primary disabled:opacity-60";
   return (
-    <Page title="Yangi hisoblash" lead="Usul shablonini tanlang yoki formulani noldan yozing.">
-      <Alert>{error}</Alert>
-      <label className="inline-flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={withSample} onChange={(e) => setWithSample(e.target.checked)} />
-        Shablondagi namuna o‘lchashlar va uskunalar bilan ochish (o‘rganish uchun)
-      </label>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        <button type="button" disabled={busy} onClick={() => create(null)} className={card}>
-          <div className="font-bold">Noldan boshlash</div>
-          <p className="text-sm text-slate-500">O‘z formulangiz va kattaliklaringiz</p>
-        </button>
-        {templates.map((t) => (
-          <button key={t.id} type="button" disabled={busy} onClick={() => create(t)} className={card}>
-            <div className="flex justify-between gap-2">
-              <span className="font-bold">{t.name}</span>
-              {t.verificationStatus === "VERIFIED" && <Badge code="VERIFIED" />}
-            </div>
-            <div className="font-mono text-sm text-sky-900 break-all">{t.resultSymbol} = {t.formula}</div>
-            <p className="text-sm text-slate-500">{t.description || t.methodStd}</p>
+    <Page title={T.pickTitle} lead={T.pickLead}>
+      <Checkbox label={T.withSample} checked={sample} onChange={(e) => setSample(e.target.checked)} />
+      {error && <Alert>{error}</Alert>}
+      {!data && !error ? <SkeletonRows /> : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <button type="button" disabled={busy} onClick={() => create(null)} className={card}>
+            <PencilLine className="h-5 w-5 text-primary" aria-hidden /><span className="font-semibold">{T.blank}</span><span className="text-sm text-muted">{T.blankHint}</span>
           </button>
-        ))}
-      </div>
+          {data?.map((m) => (
+            <button key={m.id} type="button" disabled={busy} onClick={() => create(m)} className={card}>
+              <span className="font-semibold">{m.name}</span>
+              <MathView symbol={m.resultSymbol} formula={m.formula} variables={m.variables} className="text-base" />
+              <span className="mt-auto pt-1"><StatusBadge code={m.verificationStatus} /></span>
+            </button>
+          ))}
+        </div>
+      )}
     </Page>
   );
 }

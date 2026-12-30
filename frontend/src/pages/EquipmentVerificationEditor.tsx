@@ -1,160 +1,121 @@
+import { X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { type DecisionRuleType, type EquipmentPointInput, evaluateEquipmentVerification } from "@shared/index";
-import { EquipmentResult } from "../components/EquipmentResult";
-import { Alert, Badge, Card, Field, Page, btn, inputClass, labelOf } from "../components/ui";
-import { createEqVerificationApi, getEqVerificationApi, listEquipmentApi, updateEqVerificationApi } from "../services/api";
-import type { EquipmentCatalogItem } from "../types/platform";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { type DecisionRuleType, type EquipmentPointInput, evaluateEquipmentVerification, parseNum } from "@shared/index";
+import { MeasurementGrid } from "../components/MeasurementGrid";
+import { StatusBadge, labelOf } from "../components/status";
+import { Alert, Button, Card, Field, Input, Page, Select, SkeletonRows, Textarea } from "../components/ui/index";
+import { t } from "../i18n/uz";
+import { api } from "../lib/api";
+import { plain, today } from "../lib/format";
+import { useEquipmentOptions, useOptions } from "../lib/lookups";
+import { useSave } from "../lib/useSave";
+import { EquipmentResult } from "./verification/results";
 
-const BLANK: EquipmentPointInput = { nominal: "", readings: "", referenceU: "", referenceK: "2", resolution: "", mpe: "", mpeMode: "abs" };
-const COMPARISON_FIELDS = [
-  ["xLab", "Laboratoriya natijasi x_lab"],
-  ["xRef", "Etalon qiymati x_ref"],
-  ["uLab", "U_lab (k = 2)"],
-  ["uRef", "U_ref (k = 2)"],
-  ["sigmaPt", "σ_pt (z uchun)"],
-] as const;
+const T = t.verification;
+const COMP = ["xLab", "xRef", "uLab", "uRef", "sigmaPt"] as const;
 
-export function EquipmentVerificationEditor() {
+export default function EquipmentVerificationEditor() {
   const { id } = useParams();
   const [query] = useSearchParams();
   const navigate = useNavigate();
-  const [equipment, setEquipment] = useState<EquipmentCatalogItem[]>([]);
-  const [equipmentId, setEquipmentId] = useState(query.get("equipment") || "");
-  const [type, setType] = useState<"MULTIPOINT" | "COMPARISON">("MULTIPOINT");
-  const [date, setDate] = useState(new Date().toLocaleDateString("sv-SE"));
-  const [rule, setRule] = useState<DecisionRuleType>("GUARD_BAND");
-  const [points, setPoints] = useState<EquipmentPointInput[]>([{ ...BLANK }]);
-  const [comp, setComp] = useState({ xLab: "", xRef: "", uLab: "", uRef: "", sigmaPt: "" });
-  const [note, setNote] = useState("");
+  const equipment = useEquipmentOptions();
+  const materials = useOptions<any>("/reference-materials", (m) => [m.name, m.certificateNo].filter(Boolean).join(" · "));
+  const { busy, save } = useSave();
   const [error, setError] = useState("");
+  const [ready, setReady] = useState(!id);
+  const [head, setHead] = useState({ equipmentId: query.get("equipmentId") ?? "", type: "MULTIPOINT" as "MULTIPOINT" | "COMPARISON", date: today(), rule: "GUARD_BAND" as DecisionRuleType, conclusionNote: "" });
+  const [refs, setRefs] = useState<string[]>([]);
+  const [points, setPoints] = useState<EquipmentPointInput[]>([]);
+  const [comp, setComp] = useState({ xLab: "", xRef: "", uLab: "", uRef: "", sigmaPt: "" });
+  const device = equipment.rows.find((e) => e.id === head.equipmentId);
 
   useEffect(() => {
-    listEquipmentApi().then(setEquipment).catch((e) => setError(e.message));
     if (!id) return;
-    getEqVerificationApi(id)
-      .then((r) => {
-        setEquipmentId(r.equipmentId);
-        setType(r.type === "COMPARISON" ? "COMPARISON" : "MULTIPOINT");
-        setDate(r.date);
-        setRule(r.criteria.rule || "GUARD_BAND");
-        if (r.data.points) setPoints(r.data.points);
-        if (r.data.comp) setComp(r.data.comp);
-        setNote(r.conclusionNote);
-      })
-      .catch((e) => setError(e.message));
+    api.get(`/verifications/equipment/${id}`).then((r) => {
+      setHead({ equipmentId: r.equipmentId, type: r.type === "COMPARISON" ? "COMPARISON" : "MULTIPOINT", date: r.date, rule: r.criteria.rule ?? "GUARD_BAND", conclusionNote: r.conclusionNote });
+      setPoints(r.data.points ?? []);
+      if (r.data.comp) setComp(r.data.comp);
+      setRefs(r.references.map((m: any) => m.id));
+      setReady(true);
+    }, (e) => setError(e.message));
   }, [id]);
 
-  const data = type === "MULTIPOINT" ? { points } : { comp };
-  const evaluation = useMemo(() => {
-    try {
-      return { ok: true as const, ...evaluateEquipmentVerification(type, { rule }, data) };
-    } catch (err: any) {
-      return { ok: false as const, message: err.message as string };
-    }
-  }, [type, rule, points, comp]);
-
-  const setPoint = (i: number, k: keyof EquipmentPointInput, v: string) =>
-    setPoints((ps) => ps.map((p, j) => (j === i ? { ...p, [k]: v } : p)));
-
-  const save = async () => {
-    setError("");
-    if (!equipmentId) return setError("Uskunani tanlang");
-    if (!evaluation.ok) return setError(evaluation.message);
-    const payload = { equipmentId, type, date, criteria: { rule }, data, conclusionNote: note };
-    try {
-      const saved = id ? await updateEqVerificationApi(id, payload) : await createEqVerificationApi(payload);
-      navigate(`/verification/equipment/${saved.id}`);
-    } catch (err: any) {
-      setError(err.message);
+  const material = (rid?: string) => materials.rows.find((m) => m.id === rid);
+  /** A new point starts with what the registry already knows about the instrument and the standard. */
+  const blank = (): EquipmentPointInput => {
+    const m = material(refs[0]);
+    return { nominal: "", readings: "", referenceU: plain(m?.expandedUncertainty), referenceK: plain(m?.k) || "2", resolution: plain(device?.resolution), mpe: device?.error && device.error !== "0" ? plain(device.error) : "", mpeMode: device?.mode === "pct" ? "pct" : "abs" };
+  };
+  // Until something is typed, the first empty rows follow the chosen instrument and standard.
+  useEffect(() => {
+    if (ready && points.every((p) => !p.nominal && !p.readings)) setPoints(Array.from({ length: Math.max(3, points.length) }, blank));
+  }, [ready, device?.id, refs.join(), materials.rows.length]);
+  const addRef = (rid: string) => {
+    if (!rid || refs.includes(rid)) return;
+    setRefs([...refs, rid]);
+    const m = material(rid);
+    if (m?.expandedUncertainty) setPoints((ps) => ps.map((p) => (p.referenceU ? p : { ...p, referenceU: plain(m.expandedUncertainty), referenceK: plain(m.k) || "2" })));
+    if (head.type === "COMPARISON" && !comp.xRef && m?.certifiedValue) {
+      const [u, k] = [parseNum(m.expandedUncertainty), parseNum(m.k) || 2];
+      setComp((c) => ({ ...c, xRef: plain(m.certifiedValue), uRef: Number.isFinite(u) ? plain(Number(((u / k) * 2).toPrecision(8))) : c.uRef }));
     }
   };
 
-  const cell = "w-full min-w-[84px] px-2 py-1.5 border border-slate-300 rounded font-mono text-sm";
+  const data = useMemo(() => (head.type === "MULTIPOINT" ? { points: points.filter((p) => p.nominal.trim() || p.readings.trim()) } : { comp }), [head.type, points, comp]);
+  const empty = "points" in data ? !data.points!.length : !comp.xLab.trim();
+  const { evaluation, problem } = useMemo(() => {
+    if (empty) return { evaluation: null, problem: "" };
+    try {
+      return { evaluation: evaluateEquipmentVerification(head.type, { rule: head.rule }, data), problem: "" };
+    } catch (err: any) {
+      return { evaluation: null, problem: err.message as string };
+    }
+  }, [head.type, head.rule, data, empty]);
+
+  if (!ready) return <Page title={T.eqEdit}>{error ? <Alert>{error}</Alert> : <SkeletonRows rows={8} />}</Page>;
+  const set = (patch: Partial<typeof head>) => setHead((h) => ({ ...h, ...patch }));
+  const submit = () => save(async () => {
+    if (!head.equipmentId) throw new Error(t.confirmations.equipment + ": " + t.common.required);
+    if (!evaluation) throw new Error(problem || T.wait);
+    const body = { equipmentId: head.equipmentId, type: head.type, date: head.date, criteria: { rule: head.rule }, data, referenceMaterialIds: refs, conclusionNote: head.conclusionNote };
+    const saved = id ? await api.put(`/verifications/equipment/${id}`, body) : await api.post("/verifications/equipment", body);
+    navigate(`/verification/equipment/${saved.id}`);
+  });
+
   return (
-    <Page title={id ? "Qurilma verifikatsiyasini tahrirlash" : "Yangi qurilma verifikatsiyasi"}>
-      <Card>
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Field label="Uskuna">
-            <select value={equipmentId} disabled={Boolean(id)} onChange={(e) => setEquipmentId(e.target.value)} className={inputClass}>
-              <option value="">Tanlang...</option>
-              {equipment.filter((e) => e.status !== "RETIRED" || e.id === equipmentId).map((e) => (
-                <option key={e.id} value={e.id}>{e.name} {e.serialNumber && `№ ${e.serialNumber}`} — {labelOf(e.status)}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Sana"><input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} /></Field>
-          <Field label="Tekshiruv turi">
-            <select value={type} onChange={(e) => setType(e.target.value as typeof type)} className={inputClass}>
-              <option value="MULTIPOINT">Ko‘p nuqtali tekshiruv</option>
-              <option value="COMPARISON">Etalon bilan taqqoslash (En, z)</option>
-            </select>
-          </Field>
-          {type === "MULTIPOINT" && (
-            <Field label="Qaror qoidasi">
-              <select value={rule} onChange={(e) => setRule(e.target.value as DecisionRuleType)} className={inputClass}>
-                <option value="GUARD_BAND">Himoya polosasi: |E| + U ≤ MPE</option>
-                <option value="SIMPLE">Oddiy qabul: |E| ≤ MPE</option>
-                <option value="ILAC_G8">Ehtimollik: P ≥ 95%</option>
-              </select>
-            </Field>
-          )}
+    <Page title={id ? T.eqEdit : T.eqNew} lead={<>{T.chartHint} <Link className="text-primary underline" to="/verification/control-charts">{t.nav.controlCharts}</Link></>} actions={<><Button onClick={() => navigate(-1)}>{t.common.cancel}</Button><Button variant="primary" loading={busy} onClick={submit}>{T.save}</Button></>}>
+      <Card title={T.general}>
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <Field label={T.equipment} required className="lg:col-span-2"><Select disabled={Boolean(id)} value={head.equipmentId} onChange={(e) => set({ equipmentId: e.target.value })} placeholder={t.common.choose} options={equipment.rows.filter((e) => e.status !== "RETIRED" || e.id === head.equipmentId).map((e) => ({ value: e.id, label: [e.code, e.name, e.serialNumber].filter(Boolean).join(" · ") + (e.status === "ACTIVE" ? "" : ` (${labelOf(e.status).toLowerCase()})`) }))} /></Field>
+          <Field label={t.common.date}><Input type="date" value={head.date} onChange={(e) => set({ date: e.target.value })} /></Field>
+          <Field label={T.type}><Select value={head.type} onChange={(e) => set({ type: e.target.value as typeof head.type })} options={Object.entries(T.types).map(([value, label]) => ({ value, label }))} /></Field>
+          {head.type === "MULTIPOINT" && <Field label={T.rule} className="lg:col-span-2"><Select value={head.rule} onChange={(e) => set({ rule: e.target.value as DecisionRuleType })} options={Object.entries(T.rules).map(([value, label]) => ({ value, label }))} /></Field>}
+          <Field label={T.addReference} className="lg:col-span-2"><Select value="" onChange={(e) => addRef(e.target.value)} placeholder={t.common.choose} options={materials.rows.filter((m) => !refs.includes(m.id) && m.status !== "DEPLETED").map((m) => ({ value: m.id, label: [m.name, m.certificateNo].filter(Boolean).join(" · ") }))} /></Field>
         </div>
+        {refs.length ? (
+          <ul className="mt-4 flex flex-wrap gap-2" aria-label={T.references}>{refs.map((r) => { const m = material(r); return (
+            <li key={r} className="inline-flex items-center gap-2 rounded-lg bg-sunken pl-3 text-sm"><span className="py-1.5">{m?.name}{m?.expandedUncertainty && <span className="font-mono text-muted"> U = {plain(m.expandedUncertainty)}, k = {plain(m.k)}</span>}</span>{m && m.dueState !== "ACTIVE" && <StatusBadge code={m.dueState} />}<button type="button" aria-label={`${t.common.delete}: ${m?.name}`} className="flex h-11 w-11 items-center justify-center rounded-md hover:bg-line/50 md:h-8 md:w-8" onClick={() => setRefs(refs.filter((x) => x !== r))}><X className="h-3.5 w-3.5" /></button></li>
+          ); })}</ul>
+        ) : <p className="mt-3 text-sm text-muted">{T.noReferences}</p>}
       </Card>
 
-      {type === "MULTIPOINT" ? (
-        <Card title="Tekshiruv nuqtalari">
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs [&_td]:p-1 [&_th]:p-1 text-left">
-              <thead><tr><th>Nominal</th><th className="min-w-[240px]">Ko‘rsatkichlar</th><th>U etalon</th><th>k</th><th>Bo‘lim qiymati</th><th>MPE (±)</th><th>MPE turi</th><th /></tr></thead>
-              <tbody>
-                {points.map((p, i) => (
-                  <tr key={i}>
-                    <td><input aria-label="Nominal" value={p.nominal} onChange={(e) => setPoint(i, "nominal", e.target.value)} className={cell} /></td>
-                    <td><input aria-label="Ko‘rsatkichlar" value={p.readings} placeholder="99,96; 100,01; 99,98" onChange={(e) => setPoint(i, "readings", e.target.value)} className={cell} /></td>
-                    <td><input aria-label="U etalon" value={p.referenceU} onChange={(e) => setPoint(i, "referenceU", e.target.value)} className={cell} /></td>
-                    <td><input aria-label="k" value={p.referenceK} onChange={(e) => setPoint(i, "referenceK", e.target.value)} className={cell} /></td>
-                    <td><input aria-label="Bo‘lim qiymati" value={p.resolution} onChange={(e) => setPoint(i, "resolution", e.target.value)} className={cell} /></td>
-                    <td><input aria-label="MPE" value={p.mpe} onChange={(e) => setPoint(i, "mpe", e.target.value)} className={cell} /></td>
-                    <td>
-                      <select aria-label="MPE turi" value={p.mpeMode} onChange={(e) => setPoint(i, "mpeMode", e.target.value)} className={cell}>
-                        <option value="abs">mutlaq</option><option value="pct">%</option>
-                      </select>
-                    </td>
-                    <td>{points.length > 1 && <button type="button" aria-label="Nuqtani o‘chirish" onClick={() => setPoints(points.filter((_, j) => j !== i))} className="px-2 text-rose-700 font-bold">×</button>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <button type="button" onClick={() => setPoints([...points, { ...BLANK }])} className={`${btn.ghost} mt-3`}>Nuqta qo‘shish</button>
+      {head.type === "MULTIPOINT" ? (
+        <Card title={T.points}>
+          <p className="mb-3 text-sm text-muted">{T.pointsHint}</p>
+          <MeasurementGrid rows={points} onChange={setPoints} blank={blank} columns={[
+            { key: "nominal", label: T.nominal, width: 110 }, { key: "readings", label: T.readings, width: 260, text: true, placeholder: "99,96; 100,01; 99,98" }, { key: "referenceU", label: T.refU, width: 90 }, { key: "referenceK", label: T.refK, width: 60 },
+            { key: "resolution", label: T.resolution, width: 110 }, { key: "mpe", label: T.mpe, width: 90 }, { key: "mpeMode", label: T.mpeMode, width: 100, options: [{ value: "abs", label: t.equipment.absolute }, { value: "pct", label: "%" }] },
+          ]} />
         </Card>
       ) : (
-        <Card title="Taqqoslash ma’lumotlari">
-          <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            {COMPARISON_FIELDS.map(([k, label]) => (
-              <Field key={k} label={label}><input value={comp[k]} onChange={(e) => setComp({ ...comp, [k]: e.target.value })} className={`${inputClass} font-mono`} /></Field>
-            ))}
-          </div>
-        </Card>
+        <Card title={T.comparison}><div className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">{COMP.map((k) => <Field key={k} label={T.comp[k]}><Input inputMode="decimal" className="font-mono" value={comp[k]} onChange={(e) => setComp({ ...comp, [k]: e.target.value })} /></Field>)}</div></Card>
       )}
 
-      <Card title="Natija">
-        {evaluation.ok ? (
-          <div className="space-y-3">
-            <div className="text-sm">Xulosa: <Badge code={evaluation.conclusion} /></div>
-            <EquipmentResult type={type} result={evaluation.result} />
-          </div>
-        ) : (
-          <p className="text-sm text-slate-500">{evaluation.message}</p>
-        )}
-        <Field label="Xulosaga izoh" className="mt-4"><textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} className={inputClass} /></Field>
+      <Card title={T.result} actions={evaluation && <StatusBadge code={evaluation.conclusion} />}>
+        {problem ? <Alert tone="warn">{problem}</Alert> : evaluation ? <EquipmentResult type={head.type} result={evaluation.result} /> : <p className="py-4 text-center text-muted">{T.wait}</p>}
+        <Field label={T.note} className="mt-4"><Textarea value={head.conclusionNote} onChange={(e) => set({ conclusionNote: e.target.value })} /></Field>
       </Card>
-      <Alert>{error}</Alert>
-      <div className="flex gap-2">
-        <button type="button" onClick={save} className={btn.primary}>Qoralama sifatida saqlash</button>
-        <button type="button" onClick={() => navigate(-1)} className={btn.ghost}>Bekor qilish</button>
-      </div>
     </Page>
   );
 }

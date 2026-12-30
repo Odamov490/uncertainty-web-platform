@@ -1,36 +1,28 @@
-import { useEffect, useState } from "react";
+import { Plus } from "lucide-react";
 import { Link } from "react-router-dom";
-import { Alert, Badge, DataTable, Page, btn, canWriteRole } from "../components/ui";
-import { useAuth } from "../context/AuthContext";
-import { listEqVerificationsApi } from "../services/api";
+import { StatusBadge, labelOf } from "../components/status";
+import { Button, DataTable, Page } from "../components/ui/index";
+import { useCan } from "../context/AuthContext";
+import { t } from "../i18n/uz";
+import { date } from "../lib/format";
+import { useApi } from "../lib/useApi";
 
-export function EquipmentVerificationsPage() {
-  const { user } = useAuth();
-  const [records, setRecords] = useState<any[]>([]);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    listEqVerificationsApi().then(setRecords).catch((e) => setError(e.message));
-  }, []);
+const T = t.verification;
+export default function EquipmentVerificationsPage() {
+  const can = useCan();
+  const { data, error, loading, reload } = useApi<any[]>("/verifications/equipment");
+  const add = can.write && <Button asChild variant="primary"><Link to="/verification/equipment/new"><Plus className="h-4 w-4" />{T.eqNew}</Link></Button>;
   return (
-    <Page
-      title="Qurilma verifikatsiyasi"
-      lead="Ko‘p nuqtali tekshiruv va etalon bilan taqqoslash"
-      actions={canWriteRole(user?.role) && <Link to="/verification/equipment/new" className={btn.primary}>Yangi verifikatsiya</Link>}
-    >
-      <Alert>{error}</Alert>
-      <DataTable head={["Raqam", "Sana", "Uskuna", "Turi", "Xulosa", "Holat", "Bajardi"]} empty="Hali verifikatsiya yo‘q." isEmpty={!records.length}>
-        {records.map((r) => (
-          <tr key={r.id}>
-            <td><Link to={`/verification/equipment/${r.id}`} className="font-mono font-bold text-sky-900 hover:underline">{r.number}</Link></td>
-            <td className="whitespace-nowrap">{r.date}</td>
-            <td className="font-semibold">{r.equipment?.name} <span className="text-xs text-slate-500 font-mono">{r.equipment?.serialNumber}</span></td>
-            <td>{r.type === "COMPARISON" ? "Taqqoslash" : "Ko‘p nuqtali"}</td>
-            <td><Badge code={r.conclusion} /></td>
-            <td><Badge code={r.status} /></td>
-            <td>{r.performedBy?.fullName || "—"}</td>
-          </tr>
-        ))}
-      </DataTable>
+    <Page title={T.eqTitle} lead={T.eqLead} actions={add}>
+      <DataTable
+        rows={data} error={error} loading={loading} onRetry={reload} href={(v) => `/verification/equipment/${v.id}`} exportName={T.eqTitle} empty={{ title: T.eqEmpty, hint: T.eqEmptyHint, action: add }}
+        columns={[
+          { header: t.common.code, value: (v) => v.number, mono: true }, { header: t.common.date, value: (v) => v.date, cell: (v) => date(v.date), mono: true },
+          { header: T.equipment, value: (v) => v.equipment.name, cell: (v) => <span className="font-medium">{v.equipment.name}</span> }, { header: t.equipment.code, value: (v) => v.equipment.code, exportOnly: true },
+          { header: T.type, value: (v) => T.types[v.type] ?? v.type }, { header: T.performer, value: (v) => v.performedBy?.fullName ?? "" },
+          { header: T.conclusion, value: (v) => labelOf(v.conclusion), cell: (v) => <StatusBadge code={v.conclusion} /> }, { header: t.common.status, value: (v) => labelOf(v.status), cell: (v) => <StatusBadge code={v.status} /> },
+        ]}
+      />
     </Page>
   );
 }

@@ -1,172 +1,84 @@
-import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { Alert, Badge, Card, DataTable, Field, Page, btn, canWriteRole, inputClass } from "../components/ui";
-import { useAuth } from "../context/AuthContext";
-import { createEquipmentApi, deleteEquipmentApi, listEquipmentApi, updateEquipmentApi } from "../services/api";
-import type { EquipmentCatalogItem } from "../types/platform";
+import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { type FormField, FormDialog, ResourcePage } from "../components/ResourcePage";
+import { StatusBadge, StatusRing, labelOf } from "../components/status";
+import { type Column, Select } from "../components/ui/index";
+import { useCan } from "../context/AuthContext";
+import { t } from "../i18n/uz";
+import { date, isoDate } from "../lib/format";
+import { useOptions, usePeople } from "../lib/lookups";
+import { dueState } from "@shared/index";
 
-const EMPTY = {
-  code: "",
-  param: "",
-  name: "",
-  type: "",
-  serialNumber: "",
-  range: "",
-  unit: "",
-  error: "",
-  mode: "abs",
-  certificateNo: "",
-  calibratedAt: "",
-  validUntil: "",
-  verificationIntervalDays: 365,
-  status: "ACTIVE",
-  notes: "",
-};
-type Form = typeof EMPTY;
+const T = t.equipment;
+const options = (map: Record<string, string>) => Object.entries(map).map(([value, label]) => ({ value, label }));
 
-export function EquipmentPage() {
-  const { user } = useAuth();
-  const canEdit = canWriteRole(user?.role);
-  const [items, setItems] = useState<EquipmentCatalogItem[]>([]);
-  const [form, setForm] = useState<Form | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-  const [msg, setMsg] = useState("");
+export const nearestDue = (e: any): string | null => [e.validUntil, e.nextVerificationDue].filter(Boolean).sort()[0] ?? null;
 
-  const load = () => listEquipmentApi().then(setItems).catch((e) => setError(e.message));
-  useEffect(() => { load(); }, []);
+export function useEquipmentFields(): FormField[] {
+  const people = usePeople();
+  const rooms = useOptions<{ id: string; name: string }>("/locations", (l) => l.name);
+  return [
+    { key: "name", label: T.name, required: true, wide: true },
+    { key: "code", label: T.code, mono: true },
+    { key: "category", label: T.category, type: "select", options: options(T.categories), initial: "MEASURING_INSTRUMENT", required: true },
+    { key: "manufacturer", label: T.manufacturer },
+    { key: "type", label: T.model },
+    { key: "serialNumber", label: T.serial, mono: true },
+    { key: "param", label: T.param, hint: T.paramHint, mono: true },
+    { key: "range", label: T.range },
+    { key: "unit", label: T.unit },
+    { key: "error", label: T.error, mono: true, initial: "0" },
+    { key: "mode", label: T.errorMode, type: "select", options: [{ value: "abs", label: T.absolute }, { value: "pct", label: T.percent }], initial: "abs", required: true },
+    { key: "resolution", label: T.resolution, mono: true },
+    { key: "verificationIntervalDays", label: T.interval, type: "integer", initial: "365", required: true },
+    { key: "locationId", label: T.location, type: "select", options: rooms.options },
+    { key: "responsibleId", label: T.responsible, type: "select", options: people.options },
+    { key: "commissionedAt", label: T.commissioned, type: "date" },
+    { key: "stateControl", label: T.stateControl, type: "checkbox" },
+    { key: "notes", label: t.common.notes, type: "textarea" },
+  ];
+}
 
-  const close = () => { setForm(null); setEditingId(null); };
-  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
-    setForm((f) => f && { ...f, [k]: k === "verificationIntervalDays" ? Number(e.target.value) : e.target.value });
+export function EquipmentDialog({ row, onClose, onSave }: { row: any; onClose: () => void; onSave: (b: any) => Promise<void> }) {
+  return <FormDialog title={T.editTitle} fields={useEquipmentFields()} row={row} onClose={onClose} onSave={onSave} />;
+}
 
-  const edit = (it: EquipmentCatalogItem) => {
-    setEditingId(it.id);
-    setForm({
-      ...(Object.fromEntries(Object.keys(EMPTY).map((k) => [k, (it as any)[k] ?? ""])) as Form),
-      calibratedAt: it.calibratedAt?.slice(0, 10) || "",
-      validUntil: it.validUntil?.slice(0, 10) || "",
-      status: it.status === "EXPIRED" ? "ACTIVE" : it.status,
-    });
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!form) return;
-    setError("");
-    setMsg("");
-    try {
-      if (editingId) await updateEquipmentApi(editingId, form as any);
-      else await createEquipmentApi(form as any);
-      setMsg(editingId ? "Uskuna yangilandi" : "Uskuna qo‘shildi");
-      close();
-      load();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
-  const remove = async (it: EquipmentCatalogItem) => {
-    if (!window.confirm(`“${it.name}” o‘chirilsinmi?`)) return;
-    setError("");
-    try {
-      await deleteEquipmentApi(it.id);
-      load();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
-  const q = search.trim().toLowerCase();
-  const shown = items.filter(
-    (it) =>
-      (!status || it.status === status) &&
-      (!q || [it.name, it.code, it.serialNumber, it.certificateNo, it.param].some((x) => x?.toLowerCase().includes(q)))
-  );
-
+export default function EquipmentPage() {
+  const can = useCan();
+  const [params, setParams] = useSearchParams();
+  const [category, setCategory] = useState("");
+  const status = params.get("status") ?? "";
+  const filter = useMemo(() => (e: any) => (!status || e.status === status) && (!category || e.category === category), [status, category]);
+  const columns: Column<any>[] = [
+    { header: T.name, value: (e) => e.name, cell: (e) => <><span className="font-medium">{e.name}</span>{e.type && <span className="block text-xs font-normal text-muted">{e.type}</span>}</> },
+    { header: T.code, value: (e) => e.code, mono: true },
+    { header: T.serial, value: (e) => e.serialNumber, mono: true },
+    { header: T.category, value: (e) => T.categories[e.category], hideOnPhone: true, exportOnly: true },
+    { header: T.model, value: (e) => e.type, exportOnly: true },
+    { header: T.manufacturer, value: (e) => e.manufacturer, exportOnly: true },
+    { header: T.range, value: (e) => [e.range, e.unit].filter(Boolean).join(" ") },
+    { header: T.location, value: (e) => e.location?.name ?? "" },
+    { header: T.responsible, value: (e) => e.responsible?.fullName ?? "", exportOnly: true },
+    { header: T.certificate, value: (e) => e.certificateNo, exportOnly: true },
+    { header: T.validUntil, value: (e) => (e.validUntil ? isoDate(e.validUntil) : ""), exportOnly: true },
+    { header: T.nextVerification, value: (e) => (e.nextVerificationDue ? isoDate(e.nextVerificationDue) : ""), exportOnly: true },
+    {
+      header: T.nearest, value: (e) => (nearestDue(e) ? isoDate(nearestDue(e)) : ""),
+      cell: (e) => nearestDue(e) ? <span className="inline-flex items-center gap-3"><StatusRing due={nearestDue(e)} state={e.status === "DUE_SOON" ? "DUE_SOON" : dueState([nearestDue(e)], [0])} size={36} /><span className="hidden font-mono xl:inline">{date(nearestDue(e))}</span></span> : "—",
+    },
+    { header: t.common.status, value: (e) => labelOf(e.status), cell: (e) => <StatusBadge code={e.status} /> },
+  ];
   return (
-    <Page
-      title="Uskunalar reestri"
-      lead="Kalibrlash sertifikati, amal qilish muddati va tekshiruv tarixi"
-      actions={canEdit && !form && <button type="button" onClick={() => setForm(EMPTY)} className={btn.primary}>Uskuna qo‘shish</button>}
-    >
-      <Alert>{error}</Alert>
-      <Alert kind="ok">{msg}</Alert>
-      {form && (
-        <Card title={editingId ? "Uskunani tahrirlash" : "Yangi uskuna"}>
-          <form onSubmit={save} className="space-y-4">
-            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <Field label="Uskuna nomi" className="lg:col-span-2"><input required value={form.name} onChange={set("name")} className={inputClass} /></Field>
-              <Field label="Turi / modeli"><input value={form.type} onChange={set("type")} className={inputClass} /></Field>
-              <Field label="Ichki kod"><input value={form.code} onChange={set("code")} className={inputClass} /></Field>
-              <Field label="Seriya raqami"><input value={form.serialNumber} onChange={set("serialNumber")} className={inputClass} /></Field>
-              <Field label="O‘lchanadigan kattalik" hint="Formuladagi belgi: F, l, m"><input required value={form.param} onChange={set("param")} className={inputClass} /></Field>
-              <Field label="Diapazon"><input value={form.range} onChange={set("range")} className={inputClass} /></Field>
-              <Field label="Birlik"><input value={form.unit} onChange={set("unit")} className={inputClass} /></Field>
-              <Field label="Xatolik / noaniqlik U"><input required value={form.error} onChange={set("error")} className={inputClass} /></Field>
-              <Field label="U turi">
-                <select value={form.mode} onChange={set("mode")} className={inputClass}>
-                  <option value="abs">Mutlaq ({form.unit || "birlik"})</option>
-                  <option value="pct">Nisbiy (%)</option>
-                </select>
-              </Field>
-              <Field label="Sertifikat raqami"><input value={form.certificateNo} onChange={set("certificateNo")} className={inputClass} /></Field>
-              <Field label="Holat">
-                <select value={form.status} onChange={set("status")} className={inputClass}>
-                  <option value="ACTIVE">Faol</option>
-                  <option value="BLOCKED">Bloklangan</option>
-                  <option value="RETIRED">Hisobdan chiqarilgan</option>
-                </select>
-              </Field>
-              <Field label="Kalibrlangan sana"><input type="date" value={form.calibratedAt} onChange={set("calibratedAt")} className={inputClass} /></Field>
-              <Field label="Amal qilish muddati"><input type="date" value={form.validUntil} onChange={set("validUntil")} className={inputClass} /></Field>
-              <Field label="Ichki tekshiruv oralig‘i (kun)"><input type="number" min={1} max={3650} required value={form.verificationIntervalDays} onChange={set("verificationIntervalDays")} className={inputClass} /></Field>
-              <Field label="Izoh"><input value={form.notes} onChange={set("notes")} className={inputClass} /></Field>
-            </div>
-            <div className="flex gap-2">
-              <button type="submit" className={btn.primary}>Saqlash</button>
-              <button type="button" onClick={close} className={btn.ghost}>Bekor qilish</button>
-            </div>
-          </form>
-        </Card>
-      )}
-      <div className="flex gap-3 flex-wrap">
-        <input aria-label="Qidirish" placeholder="Nomi, kodi, seriya yoki sertifikat raqami" value={search} onChange={(e) => setSearch(e.target.value)} className={`${inputClass} !w-auto flex-1 min-w-[220px]`} />
-        <select aria-label="Holat" value={status} onChange={(e) => setStatus(e.target.value)} className={`${inputClass} !w-auto`}>
-          <option value="">Barcha holatlar</option>
-          <option value="ACTIVE">Faol</option>
-          <option value="EXPIRED">Muddati o‘tgan</option>
-          <option value="BLOCKED">Bloklangan</option>
-          <option value="RETIRED">Hisobdan chiqarilgan</option>
-        </select>
-      </div>
-      <DataTable head={["Uskuna", "Kattalik", "Diapazon", "Xatolik", "Sertifikat", "Amal qiladi", "Holat", ""]} empty={items.length ? "Mos uskuna topilmadi." : "Reestr bo‘sh. Birinchi uskunani qo‘shing."} isEmpty={!shown.length}>
-        {shown.map((it) => (
-          <tr key={it.id}>
-            <td>
-              <Link to={`/equipment/${it.id}`} className="font-semibold text-sky-900 hover:underline">{it.name}</Link>
-              <div className="text-xs text-slate-500 font-mono">{[it.code, it.serialNumber].filter(Boolean).join(" · ")}</div>
-            </td>
-            <td className="font-mono font-bold">{it.param}</td>
-            <td className="font-mono text-xs whitespace-nowrap">{it.range} {it.unit}</td>
-            <td className="font-mono text-xs whitespace-nowrap">{it.error} {it.mode === "pct" ? "%" : it.unit}</td>
-            <td className="text-xs">{it.certificateNo || "—"}</td>
-            <td className="text-xs whitespace-nowrap">{it.validUntil?.slice(0, 10) || "—"}</td>
-            <td><Badge code={it.status} /></td>
-            <td className="text-right whitespace-nowrap">
-              {canEdit && (
-                <>
-                  <button type="button" onClick={() => edit(it)} className="text-sm font-semibold text-sky-800 hover:underline">Tahrirlash</button>
-                  <button type="button" onClick={() => remove(it)} className="ml-3 text-sm font-semibold text-rose-700 hover:underline">O‘chirish</button>
-                </>
-              )}
-            </td>
-          </tr>
-        ))}
-      </DataTable>
-    </Page>
+    <ResourcePage
+      title={T.title} lead={T.lead} path="/equipment" columns={columns} fields={useEquipmentFields()} filter={filter} exportName={T.title}
+      texts={{ add: T.add, editTitle: T.editTitle, empty: T.empty, emptyHint: T.emptyHint }}
+      can={{ create: can.review }} href={(e) => `/equipment/${e.id}`}
+      toolbar={
+        <>
+          <Select aria-label={t.common.status} className="w-auto" value={status} onChange={(e) => setParams(e.target.value ? { status: e.target.value } : {}, { replace: true })} placeholder={`${t.common.status}: ${t.common.all.toLowerCase()}`} options={["ACTIVE", "DUE_SOON", "EXPIRED", "BLOCKED", "RETIRED"].map((s) => ({ value: s, label: labelOf(s) }))} />
+          <Select aria-label={T.category} className="w-auto" value={category} onChange={(e) => setCategory(e.target.value)} placeholder={`${T.category}: ${t.common.all.toLowerCase()}`} options={options(T.categories)} />
+        </>
+      }
+    />
   );
 }
