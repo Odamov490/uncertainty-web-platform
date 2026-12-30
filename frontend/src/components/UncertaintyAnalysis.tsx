@@ -1,154 +1,91 @@
 import { useEffect, useState } from "react";
-import {
-  type GumCalculationInput,
-  type GumCalculationResult,
-  type MonteCarloResult,
-  fmt,
-  runMonteCarlo,
-  uncertaintyBudget,
-} from "@shared/index";
 import { Area, AreaChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Alert, btn } from "./ui";
+import { type GumCalculationInput, type GumCalculationResult, type MonteCarloResult, runMonteCarlo, uncertaintyBudget } from "@shared/index";
+import { t } from "../i18n/uz";
+import { num, plain } from "../lib/format";
+import { Alert, Button, Select } from "./ui/index";
 
-const DIST_LABEL = { normal: "normal", rectangular: "to‘g‘ri burchakli", triangular: "uchburchak" };
+const T = t.calc;
 
-export function BudgetBars({ result }: { result: GumCalculationResult }) {
+/** Share of each source; the largest one comes first. */
+export function ShareBars({ rows, note }: { rows: Array<{ name: string; percent: number }>; note?: string }) {
   return (
-    <div className="space-y-2">
-      {uncertaintyBudget(result).map((r) => (
-        <div key={r.variable} className="grid grid-cols-[72px_1fr_64px] items-center gap-3 text-sm">
-          <span className="font-mono font-bold truncate">{r.variable}</span>
-          <div className="h-3 rounded bg-slate-100 overflow-hidden">
-            <div className="h-full rounded bg-sky-700" style={{ width: `${r.percent}%` }} />
-          </div>
-          <span className="font-mono text-right">{fmt(r.percent, 1)}%</span>
-        </div>
-      ))}
-      {result.covSum !== 0 && (
-        <p className="text-[11px] text-slate-500">Ulushlar korrelyatsiya hadisiz, (cᵢ·uᵢ)² bo‘yicha hisoblangan.</p>
-      )}
+    <div>
+      <ul className="space-y-2">
+        {rows.map((r) => (
+          <li key={r.name} className="grid grid-cols-[minmax(48px,auto)_1fr_64px] items-center gap-3 text-sm">
+            <span className="break-words">{r.name}</span>
+            <span className="h-2.5 overflow-hidden rounded-r bg-sunken"><span className="block h-full rounded-r bg-primary" style={{ width: `${r.percent}%` }} /></span>
+            <span className="text-right font-mono">{num(r.percent, 1)} %</span>
+          </li>
+        ))}
+      </ul>
+      {note && <p className="mt-2 text-xs text-muted">{note}</p>}
     </div>
   );
 }
+export const GumShares = ({ result }: { result: GumCalculationResult }) => (
+  <ShareBars rows={uncertaintyBudget(result).map((r) => ({ name: r.variable, percent: r.percent }))} note={result.covSum !== 0 ? T.shareNote : undefined} />
+);
 
-export function UncertaintyAnalysis({
-  input,
-  result,
-}: {
-  input: GumCalculationInput;
-  result: GumCalculationResult;
-}) {
+export function MonteCarlo({ input, result: g }: { input: GumCalculationInput; result: GumCalculationResult }) {
   const [mc, setMc] = useState<MonteCarloResult | null>(null);
   const [typeA, setTypeA] = useState<"t" | "normal">("t");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
   useEffect(() => setMc(null), [input, typeA]);
-
   const run = () => {
     setBusy(true);
     setError("");
+    // Lets the button show its busy state before the calculation occupies the page.
     window.setTimeout(() => {
       try {
-        setMc(runMonteCarlo(input, result, { typeA, probability: Math.min(result.coverageProbability, 99.9) }));
+        setMc(runMonteCarlo(input, g, { typeA, probability: Math.min(g.coverageProbability, 99.9) }));
       } catch (err: any) {
-        setError(err?.message || "Monte-Karlo hisobida xato");
+        setError(err.message);
       } finally {
         setBusy(false);
       }
-    }, 20);
+    }, 30);
   };
-
-  const dec = result.detailDecimals;
-  const ratio = mc && result.U > 0 ? mc.halfWidth / result.U : null;
-
+  const d = g.detailDecimals;
+  const ratio = mc && g.U > 0 ? mc.halfWidth / g.U : null;
+  const cell = "border-t border-line px-2 py-2 text-right font-mono first:text-left first:font-sans";
   return (
-    <section className="bg-white border border-slate-300 rounded-2xl shadow-sm">
-      <div className="px-4 py-3 bg-gradient-to-r from-slate-50 to-sky-50 border-b border-slate-300 rounded-t-2xl font-bold text-xs uppercase text-slate-800 flex items-center gap-2">
-        <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 font-mono">06</span>
-        Noaniqlik byudjeti va Monte-Karlo tekshiruvi
+    <div className="space-y-4">
+      <p className="text-sm text-muted">{T.mcLead}</p>
+      <div className="flex flex-wrap gap-2">
+        <Select aria-label={T.mcTypeA} className="w-auto max-w-full" value={typeA} onChange={(e) => setTypeA(e.target.value as "t" | "normal")} options={[{ value: "t", label: `${T.mcTypeA}: ${T.mcT}` }, { value: "normal", label: `${T.mcTypeA}: ${T.mcNormal}` }]} />
+        <Button loading={busy} onClick={run}>{T.mcRun}</Button>
       </div>
-      <div className="p-4 space-y-5">
-        <div>
-          <h3 className="text-sm font-bold mb-2">Har bir kattalikning ulushi</h3>
-          <BudgetBars result={result} />
-        </div>
-        <div className="border-t border-slate-200 pt-4 space-y-3">
-          <div className="flex items-end justify-between gap-3 flex-wrap">
-            <div>
-              <h3 className="text-sm font-bold">Monte-Karlo (GUM 1-qo‘shimcha)</h3>
-              <p className="text-xs text-slate-500">200 000 ta sinov, natija takrorlanadigan (seed = 20261)</p>
-            </div>
-            <div className="flex gap-2 flex-wrap">
-              <select
-                aria-label="A turi taqsimoti"
-                value={typeA}
-                onChange={(e) => setTypeA(e.target.value as "t" | "normal")}
-                className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs"
-              >
-                <option value="t">A turi: t-taqsimot (kam o‘lchash)</option>
-                <option value="normal">A turi: normal taqsimot</option>
-              </select>
-              <button type="button" onClick={run} disabled={busy} className={btn.primary}>
-                {busy ? "Hisoblanmoqda..." : "Tekshirish"}
-              </button>
-            </div>
+      <Alert>{error}</Alert>
+      {mc && (
+        <>
+          <div className="overflow-x-auto"><table className="w-full text-sm">
+            <thead><tr className="text-right text-muted [&_th]:px-2 [&_th]:py-1 [&_th]:font-medium"><th className="text-left">{T.mcMethod}</th><th>y</th><th>u(y)</th><th>U</th><th>{T.mcInterval}, {plain(mc.probability)} %</th></tr></thead>
+            <tbody>
+              <tr><td className={cell}>GUM</td><td className={cell}>{num(g.y, d)}</td><td className={cell}>{num(g.uC, d)}</td><td className={cell}>{num(g.U, d)}</td><td className={cell}>{num(g.y - g.U, d)} … {num(g.y + g.U, d)}</td></tr>
+              <tr><td className={cell}>Monte-Karlo</td><td className={cell}>{num(mc.median, d)}</td><td className={cell}>{mc.sd === null ? T.mcInfinite : num(mc.sd, d)}</td><td className={cell}>{num(mc.halfWidth, d)}</td><td className={cell}>{num(mc.low, d)} … {num(mc.high, d)}</td></tr>
+            </tbody>
+          </table></div>
+          {mc.sd === null && <p className="text-xs text-muted">{T.mcInfiniteHint}</p>}
+          {ratio !== null && <Alert tone={ratio > 1.2 || ratio < 0.8 ? "warn" : "ok"} title={`${ratio > 1.2 ? T.mcWide : ratio < 0.8 ? T.mcNarrow : T.mcClose}: ${num(ratio, 2)}`}>{ratio > 1.2 && T.mcWideHint}</Alert>}
+          <div className="h-52">
+            <ResponsiveContainer>
+              <AreaChart data={mc.histogram} margin={{ top: 8, right: 12, bottom: 0, left: 12 }}>
+                <XAxis dataKey="x" type="number" domain={["dataMin", "dataMax"]} tickFormatter={(v) => num(v, g.decimals)} tick={{ fill: "rgb(var(--muted))", fontSize: 11 }} stroke="rgb(var(--line))" />
+                <YAxis hide />
+                <Tooltip content={({ active, payload }) => active && payload?.[0] ? <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-lg"><div className="font-mono font-semibold">{num(payload[0].payload.x, d)} {g.resultUnit}</div><div className="text-muted">{T.density}: {num(payload[0].payload.density, 4)}</div></div> : null} />
+                <ReferenceArea x1={mc.low} x2={mc.high} fill="rgb(var(--primary))" fillOpacity={0.08} ifOverflow="hidden" />
+                <Area dataKey="density" type="step" stroke="rgb(var(--primary))" strokeWidth={2} fill="rgb(var(--primary))" fillOpacity={0.15} isAnimationActive={false} />
+                <ReferenceLine x={g.y - g.U} stroke="rgb(var(--ink))" strokeDasharray="4 3" />
+                <ReferenceLine x={g.y + g.U} stroke="rgb(var(--ink))" strokeDasharray="4 3" />
+              </AreaChart>
+            </ResponsiveContainer>
           </div>
-          <Alert>{error}</Alert>
-          {mc && (
-            <>
-              <table className="w-full text-xs border border-slate-200 border-collapse text-center [&_td]:border [&_td]:p-2 [&_th]:border [&_th]:p-2">
-                <thead className="bg-slate-100">
-                  <tr><th className="text-left">Usul</th><th>y</th><th>u(y)</th><th>U</th><th>Oraliq ({mc.probability}%)</th></tr>
-                </thead>
-                <tbody className="font-mono">
-                  <tr>
-                    <td className="text-left font-sans font-semibold">GUM</td>
-                    <td>{fmt(result.y, dec)}</td><td>{fmt(result.uC, dec)}</td><td>{fmt(result.U, dec)}</td>
-                    <td>[{fmt(result.y - result.U, dec)}; {fmt(result.y + result.U, dec)}]</td>
-                  </tr>
-                  <tr>
-                    <td className="text-left font-sans font-semibold">Monte-Karlo</td>
-                    <td>{fmt(mc.median, dec)}</td><td>{mc.sd === null ? "cheksiz*" : fmt(mc.sd, dec)}</td><td>{fmt(mc.halfWidth, dec)}</td>
-                    <td>[{fmt(mc.low, dec)}; {fmt(mc.high, dec)}]</td>
-                  </tr>
-                </tbody>
-              </table>
-              {mc.sd === null && (
-                <p className="text-[11px] text-slate-500">* O‘lchashlar soni n ≤ 3 bo‘lsa, t-taqsimot dispersiyasi cheksiz; faqat oraliqni ishlating.</p>
-              )}
-              {ratio !== null && ratio > 1.2 && (
-                <Alert kind="warn">
-                  Monte-Karlo oralig‘i GUM natijasidan {fmt(ratio, 1)} marta keng. Odatda sababi — o‘lchashlar soni kam yoki model nochiziqli. O‘lchashlar sonini oshiring yoki k ni qayta ko‘rib chiqing.
-                </Alert>
-              )}
-              {ratio !== null && ratio <= 1.2 && ratio >= 0.8 && (
-                <Alert kind="ok">Ikki usul natijasi yaqin (nisbat {fmt(ratio, 2)}).</Alert>
-              )}
-              {ratio !== null && ratio < 0.8 && (
-                <Alert kind="warn">GUM natijasi ehtiyotkor: Monte-Karlo oralig‘i torroq (nisbat {fmt(ratio, 2)}).</Alert>
-              )}
-              <div className="h-52">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={mc.histogram} margin={{ top: 8, right: 12, bottom: 0, left: 12 }}>
-                    <XAxis dataKey="x" type="number" domain={["dataMin", "dataMax"]} tickFormatter={(v) => fmt(v, result.decimals)} fontSize={11} />
-                    <YAxis hide />
-                    <Tooltip formatter={(v) => fmt(Number(v), 4)} labelFormatter={(v) => `${result.resultSymbol} = ${fmt(Number(v), dec)}`} />
-                    <ReferenceArea x1={mc.low} x2={mc.high} fill="#0369a1" fillOpacity={0.08} ifOverflow="hidden" />
-                    <Area dataKey="density" name="Zichlik" type="step" stroke="#0369a1" fill="#0369a1" fillOpacity={0.25} isAnimationActive={false} />
-                    <ReferenceLine x={result.y - result.U} stroke="#b45309" strokeDasharray="4 3" />
-                    <ReferenceLine x={result.y + result.U} stroke="#b45309" strokeDasharray="4 3" />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-              <p className="text-[11px] text-slate-500">
-                Moviy soha — Monte-Karlo oralig‘i, uzuq chiziqlar — GUM bo‘yicha y ± U. B turi taqsimotlari k bo‘yicha:{" "}
-                {Object.entries(mc.distributions).map(([v, d]) => `${v} — ${DIST_LABEL[d]}`).join(", ")}.
-              </p>
-            </>
-          )}
-        </div>
-      </div>
-    </section>
+          <p className="text-xs text-muted">{T.mcLegend}</p>
+        </>
+      )}
+    </div>
   );
 }

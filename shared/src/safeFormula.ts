@@ -200,7 +200,7 @@ export function tokenizeFormula(rawExpr: string): Token[] {
   return tokens;
 }
 
-type AstNode =
+export type AstNode =
   | { kind: "number"; value: number }
   | { kind: "var"; name: string }
   | { kind: "unary"; op: "+" | "-"; operand: AstNode }
@@ -375,6 +375,11 @@ function evalAst(node: AstNode, scope: Record<string, number>): number {
       return fn(...args);
     }
   }
+}
+
+/** Syntax tree of a valid formula; used to show it as mathematical notation. */
+export function parseFormula(expr: string, variables: string[]): AstNode {
+  return parseAst(tokenizeFormula(expr), new Set(variables.map((v) => v.trim()).filter(Boolean)));
 }
 
 export function compileSafeFormula(expr: string, variables: string[]): FormulaFn {
