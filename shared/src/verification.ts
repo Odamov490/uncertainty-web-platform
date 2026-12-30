@@ -445,6 +445,7 @@ export function calcLodLoq(input: {
 export function calcValidationUncertainty(input: {
   uRwPct?: number | null; // intermediate precision or repeatability RSD%
   biasPct?: number | null; // relative bias %
+  biasSePct?: number | null; // s_bias/√n, %
   uRefPct?: number | null; // relative reference uncertainty %
   nominalValue?: number | null;
   k?: number;
@@ -464,7 +465,9 @@ export function calcValidationUncertainty(input: {
   }
 
   const uRw = input.uRwPct as number;
-  const uBias = Math.sqrt((input.biasPct as number) ** 2 + (input.uRefPct as number) ** 2);
+  const uBias = Math.sqrt(
+    (input.biasPct as number) ** 2 + (input.biasSePct ?? 0) ** 2 + (input.uRefPct as number) ** 2
+  );
   const uCPct = Math.sqrt(uRw * uRw + uBias * uBias);
   const k = input.k && input.k > 0 ? input.k : 2;
   const UPct = k * uCPct;

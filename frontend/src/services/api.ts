@@ -59,6 +59,9 @@ export async function loginApi(email: string, password: string) {
 }
 
 export async function registerApi(payload: {
+  laboratoryName: string;
+  laboratoryCode: string;
+  accreditationNo: string;
   email: string;
   password: string;
   fullName: string;
@@ -138,11 +141,11 @@ export async function duplicateProtocolApi(id: string) {
   return parseApiResponse<ProtocolFull>(res, "Nusxalashda xato");
 }
 
-export async function changeProtocolStatusApi(id: string, status: ProtocolStatus) {
+export async function changeProtocolStatusApi(id: string, status: ProtocolStatus, reason = "") {
   const res = await fetch(`${API_URL}/protocols/${id}/status`, {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ status }),
+    body: JSON.stringify({ status, reason }),
   });
   return parseApiResponse<ProtocolFull>(res, "Holatni o‘zgartirishda xato");
 }
@@ -245,6 +248,49 @@ export async function logoutApi() {
   await fetch(`${API_URL}/auth/logout`, { method: "POST", credentials: "include" }).catch(() => {});
 }
 
+export async function updateMeApi(payload: {
+  fullName?: string;
+  category?: string;
+  currentPassword?: string;
+  newPassword?: string;
+}) {
+  return apiFetch<AuthUser>("/auth/me", { method: "PATCH", body: JSON.stringify(payload) }, "Saqlashda xato");
+}
+
+// Laboratory cabinet
+export async function getLaboratoryApi() {
+  return apiFetch("/laboratory", {}, "Laboratoriya ma’lumotlarini yuklashda xato");
+}
+
+export async function updateLaboratoryApi(payload: any) {
+  return apiFetch("/laboratory", { method: "PUT", body: JSON.stringify(payload) }, "Saqlashda xato");
+}
+
+export async function listPlatformLaboratoriesApi() {
+  return apiFetch<any[]>("/platform/laboratories", {}, "Laboratoriyalarni yuklashda xato");
+}
+
+export async function setLaboratoryStatusApi(id: string, status: "ACTIVE" | "SUSPENDED") {
+  return apiFetch(`/platform/laboratories/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+}
+
+// Proficiency testing
+export async function listProficiencyApi() {
+  return apiFetch<any[]>("/proficiency", {}, "Malaka sinovlarini yuklashda xato");
+}
+
+export async function createProficiencyApi(payload: any) {
+  return apiFetch("/proficiency", { method: "POST", body: JSON.stringify(payload) }, "Saqlashda xato");
+}
+
+export async function updateProficiencyApi(id: string, correctiveAction: string) {
+  return apiFetch(`/proficiency/${id}`, { method: "PATCH", body: JSON.stringify({ correctiveAction }) });
+}
+
+export async function getEquipmentApi(id: string) {
+  return apiFetch(`/equipment/${id}`, {}, "Uskunani yuklashda xato");
+}
+
 // Dashboard & Admin
 export async function getDashboardApi() {
   return apiFetch("/dashboard", {}, "Bosh sahifa ma’lumotlarini yuklashda xato");
@@ -277,6 +323,14 @@ export async function listEqVerificationsApi(equipmentId?: string) {
   return apiFetch<any[]>(`/verifications/equipment${qs}`, {}, "Qurilma verifikatsiyalarini yuklashda xato");
 }
 
+export async function getEqVerificationApi(id: string) {
+  return apiFetch(`/verifications/equipment/${id}`, {}, "Yuklashda xato");
+}
+
+export async function updateEqVerificationApi(id: string, payload: any) {
+  return apiFetch(`/verifications/equipment/${id}`, { method: "PUT", body: JSON.stringify(payload) }, "Saqlashda xato");
+}
+
 export async function createEqVerificationApi(payload: any) {
   return apiFetch("/verifications/equipment", { method: "POST", body: JSON.stringify(payload) }, "Yaratishda xato");
 }
@@ -288,6 +342,14 @@ export async function eqVerificationActionApi(id: string, action: "submit" | "ap
 // Method Verifications
 export async function listMeVerificationsApi() {
   return apiFetch<any[]>("/verifications/method", {}, "Metod verifikatsiyalarini yuklashda xato");
+}
+
+export async function getMeVerificationApi(id: string) {
+  return apiFetch(`/verifications/method/${id}`, {}, "Yuklashda xato");
+}
+
+export async function updateMeVerificationApi(id: string, payload: any) {
+  return apiFetch(`/verifications/method/${id}`, { method: "PUT", body: JSON.stringify(payload) }, "Saqlashda xato");
 }
 
 export async function createMeVerificationApi(payload: any) {

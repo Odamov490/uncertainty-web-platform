@@ -55,28 +55,73 @@ enum MethodConclusion {
   SHARTLI
 }
 
+enum LaboratoryStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+model Laboratory {
+  id                   String           @id @default(cuid())
+  code                 String           @unique
+  name                 String
+  legalName            String           @default("")
+  accreditationNo      String           @default("")
+  accreditationBody    String           @default("")
+  accreditedUntil      DateTime?
+  address              String           @default("")
+  phone                String           @default("")
+  email                String           @default("")
+  headName             String           @default("")
+  scope                String           @default("")
+  coverageDistribution String           @default("normal")
+  coverageProbability  Float            @default(95.45)
+  status               LaboratoryStatus @default(ACTIVE)
+  protocolSeq          Int              @default(0)
+  equipmentVerSeq      Int              @default(0)
+  methodVerSeq         Int              @default(0)
+  proficiencySeq       Int              @default(0)
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  users                  User[]
+  equipment              EquipmentCatalog[]
+  templates              FormulaTemplate[]
+  protocols              Protocol[]
+  equipmentVerifications EquipmentVerification[]
+  methodVerifications    MethodVerification[]
+  proficiencyTests       ProficiencyTest[]
+  auditLogs              AuditLog[]
+}
+
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  passwordHash String
-  fullName     String
-  category     String   @default("Yetakchi mutaxassis")
-  role         Role     @default(EXECUTOR)
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id              String   @id @default(cuid())
+  laboratoryId    String
+  isPlatformAdmin Boolean  @default(false)
+  email           String   @unique
+  passwordHash    String
+  fullName        String
+  category        String   @default("Yetakchi mutaxassis")
+  role            Role     @default(EXECUTOR)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   createdProtocols       Protocol[]              @relation("ProtocolCreatedBy")
   updatedProtocols       Protocol[]              @relation("ProtocolUpdatedBy")
   reviewedProtocols      Protocol[]              @relation("ProtocolReviewedBy")
   equipmentVerifications EquipmentVerification[] @relation("EqVerPerformedBy")
   methodVerifications    MethodVerification[]    @relation("MeVerPerformedBy")
+  proficiencyTests       ProficiencyTest[]
   auditLogs              AuditLog[]
+  laboratory             Laboratory              @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+
+  @@index([laboratoryId])
 }
 
 model EquipmentCatalog {
   id                       String          @id @default(cuid())
-  code                     String?         @unique
+  laboratoryId             String
+  code                     String?
   param                    String
   name                     String
   type                     String          @default("")
@@ -97,13 +142,17 @@ model EquipmentCatalog {
   createdAt                DateTime        @default(now())
   updatedAt                DateTime        @updatedAt
 
-  verifications  EquipmentVerification[]
-  controlSeries  ControlSeries[]
+  verifications EquipmentVerification[]
+  controlSeries ControlSeries[]
+  laboratory    Laboratory              @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+
+  @@unique([laboratoryId, code])
 }
 
 model FormulaTemplate {
   id                      String                   @id @default(cuid())
-  key                     String                   @unique
+  laboratoryId            String?
+  key                     String
   name                    String
   description             String                   @default("")
   normStd                 String                   @default("")
@@ -127,10 +176,14 @@ model FormulaTemplate {
   updatedAt               DateTime                 @updatedAt
 
   methodVerifications MethodVerification[]
+  laboratory          Laboratory?          @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+
+  @@unique([laboratoryId, key])
 }
 
 model Protocol {
   id                    String         @id @default(cuid())
+  laboratoryId          String
   code                  String         @unique @default(cuid())
   date                  String
   product               String         @default("")
@@ -151,6 +204,7 @@ model Protocol {
   precisionMode         String         @default("auto")
   calcMode              String         @default("gum")
   coverageProbability   Float          @default(95.45)
+  coverageDistribution  String         @default("normal")
   version               Int            @default(1)
   verificationJson      String?
   lastResultJson        String?
@@ -171,7 +225,9 @@ model Protocol {
   executors    ProtocolExecutor[]
   revisions    ProtocolRevision[]
   auditLogs    AuditLog[]
+  laboratory   Laboratory            @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
 
+  @@index([laboratoryId, updatedAt])
   @@index([status])
   @@index([date])
   @@index([createdById])
@@ -216,6 +272,7 @@ model ProtocolExecutor {
 
 model EquipmentVerification {
   id             String                    @id @default(cuid())
+  laboratoryId   String
   number         String                    @unique
   equipmentId    String
   type           EquipmentVerificationType @default(MULTIPOINT)
@@ -237,21 +294,23 @@ model EquipmentVerification {
 
   equipment   EquipmentCatalog @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
   performedBy User?            @relation("EqVerPerformedBy", fields: [performedById], references: [id], onDelete: SetNull)
+  laboratory  Laboratory       @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
 
+  @@index([laboratoryId])
   @@index([equipmentId])
   @@index([status])
 }
 
 model ControlSeries {
-  id            String         @id @default(cuid())
+  id            String   @id @default(cuid())
   equipmentId   String
   name          String
-  unit          String         @default("")
+  unit          String   @default("")
   centerValue   Float?
   sdValue       Float?
-  baselineCount Int            @default(10)
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  baselineCount Int      @default(10)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   equipment EquipmentCatalog @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
   points    ControlPoint[]
@@ -276,6 +335,7 @@ model ControlPoint {
 
 model MethodVerification {
   id               String           @id @default(cuid())
+  laboratoryId     String
   number           String           @unique
   methodTemplateId String?
   methodStandard   String           @default("")
@@ -299,23 +359,53 @@ model MethodVerification {
 
   methodTemplate FormulaTemplate? @relation(fields: [methodTemplateId], references: [id], onDelete: SetNull)
   performedBy    User?            @relation("MeVerPerformedBy", fields: [performedById], references: [id], onDelete: SetNull)
+  laboratory     Laboratory       @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
 
+  @@index([laboratoryId])
   @@index([status])
 }
 
+model ProficiencyTest {
+  id               String   @id @default(cuid())
+  laboratoryId     String
+  number           String   @unique
+  provider         String
+  scheme           String   @default("")
+  round            String   @default("")
+  date             String
+  analyte          String   @default("")
+  methodStandard   String   @default("")
+  unit             String   @default("")
+  dataJson         String   @default("{}")
+  resultJson       String   @default("{}")
+  conclusion       String
+  correctiveAction String   @default("")
+  createdById      String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  laboratory Laboratory @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  createdBy  User?      @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([laboratoryId, date])
+}
+
 model AuditLog {
-  id          String   @id @default(cuid())
-  protocolId  String?
-  userId      String?
-  action      String
-  entityType  String
-  entityId    String
-  detailsJson String   @default("{}")
-  createdAt   DateTime @default(now())
+  id           String   @id @default(cuid())
+  laboratoryId String?
+  protocolId   String?
+  userId       String?
+  action       String
+  entityType   String
+  entityId     String
+  detailsJson  String   @default("{}")
+  createdAt    DateTime @default(now())
 
-  protocol Protocol? @relation(fields: [protocolId], references: [id], onDelete: SetNull)
-  user     User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  protocol   Protocol?   @relation(fields: [protocolId], references: [id], onDelete: SetNull)
+  user       User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  laboratory Laboratory? @relation(fields: [laboratoryId], references: [id], onDelete: SetNull)
 
+  @@index([laboratoryId, createdAt])
   @@index([protocolId])
   @@index([userId])
   @@index([createdAt])

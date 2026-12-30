@@ -25,7 +25,19 @@ export interface AuthUser {
   fullName: string;
   category: string;
   role: Role;
+  isPlatformAdmin: boolean;
+  laboratory: {
+    id: string;
+    code: string;
+    name: string;
+    accreditationNo: string;
+    status: "ACTIVE" | "SUSPENDED";
+    coverageDistribution: "normal" | "rectangular";
+    coverageProbability: number;
+  };
 }
+
+export type EquipmentStatus = "ACTIVE" | "EXPIRED" | "BLOCKED" | "RETIRED";
 
 export interface EquipmentCatalogItem {
   id: string;
@@ -37,6 +49,14 @@ export interface EquipmentCatalogItem {
   error: string;
   mode: UncertaintyMode;
   serialNumber: string;
+  type: string;
+  certificateNo: string;
+  calibratedAt: string | null;
+  validUntil: string | null;
+  verificationIntervalDays: number;
+  lastVerifiedAt: string | null;
+  nextVerificationDue: string | null;
+  status: EquipmentStatus;
   notes: string;
   isActive: boolean;
 }
@@ -59,6 +79,7 @@ export interface FormulaTemplateItem {
   normMin: string;
   normMax: string;
   isSystem: boolean;
+  verificationStatus: "NOT_VERIFIED" | "VERIFIED" | "EXPIRED";
 }
 
 export interface AuditLogItem {
@@ -110,8 +131,10 @@ export interface ProtocolFull {
   normMax: string;
   precisionMode: string;
   calcMode?: string;
-  coverageProbability?: number;
-  version?: number;
+  coverageProbability: number;
+  coverageDistribution: "normal" | "rectangular";
+  version: number;
+  revisions: Array<{ id: string; version: number; reason: string; createdAt: string }>;
   verifyToken?: string | null;
   lastResult: GumCalculationResult | null;
   createdBy: { id: string; fullName: string; email: string; role: Role } | null;

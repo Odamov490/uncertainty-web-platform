@@ -1,3 +1,4 @@
+import "dotenv/config";
 import { PrismaClient, Role } from "@prisma/client";
 import { CATEGORY_RANK, FORMULA_PRESETS, calculateGum, parseNum } from "../../shared/src/index";
 import { hashPassword, makeVerifyToken } from "../src/utils/auth";
@@ -9,12 +10,21 @@ async function main() {
   const adminPassword = (process.env.ADMIN_PASSWORD || "").trim();
   const adminFullName = (process.env.ADMIN_FULLNAME || "Abdurashidov D.A.").trim();
 
+  const lab = await prisma.laboratory.upsert({
+    where: { code: "SLM" },
+    update: {},
+    create: { code: "SLM", name: "SLM laboratoriyasi" },
+  });
+  const laboratoryId = lab.id;
+
   let adminId: string | null = null;
   if (adminEmail && adminPassword) {
     const admin = await prisma.user.upsert({
       where: { email: adminEmail },
-      update: { fullName: adminFullName, role: Role.ADMIN, isActive: true },
+      update: { fullName: adminFullName, role: Role.ADMIN, isActive: true, isPlatformAdmin: true },
       create: {
+        laboratoryId,
+        isPlatformAdmin: true,
         email: adminEmail,
         passwordHash: hashPassword(adminPassword),
         fullName: adminFullName,
@@ -41,15 +51,19 @@ async function main() {
 
   for (const eq of equipmentSeed) {
     await prisma.equipmentCatalog.upsert({
-      where: { code: eq.code },
+      where: { laboratoryId_code: { laboratoryId, code: eq.code } },
       update: { param: eq.param, name: eq.name, range: eq.range, unit: eq.unit, error: eq.error, mode: eq.mode },
-      create: eq,
+      create: { ...eq, laboratoryId },
     });
   }
 
   for (const preset of FORMULA_PRESETS) {
+    const system = await prisma.formulaTemplate.findFirst({
+      where: { key: preset.key, laboratoryId: null },
+      select: { id: true },
+    });
     await prisma.formulaTemplate.upsert({
-      where: { key: preset.key },
+      where: { id: system?.id ?? "" },
       update: {
         name: preset.name,
         description: preset.description,
@@ -123,6 +137,7 @@ async function main() {
 
     await prisma.protocol.create({
       data: {
+        laboratoryId,
         code: "SLM-2026-0001",
         date: "2026-12-23",
         product: "Issiqlik izolyatsiya plitasi",
@@ -169,6 +184,11 @@ async function main() {
       },
     });
   }
+
+  await prisma.laboratory.updateMany({
+    where: { id: laboratoryId, protocolSeq: 0 },
+    data: { protocolSeq: 1 },
+  });
 
   console.log("Seed completed successfully.");
 }

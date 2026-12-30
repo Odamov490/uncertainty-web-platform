@@ -4,17 +4,20 @@ import {
   CoverageDistribution,
   EXECUTOR_CATEGORIES,
   FORMULA_PRESETS,
-  GumCalculationResult,
+  type GumCalculationInput,
   TABLE_G1_NORMAL,
   TABLE_G1_RECTANGULAR,
   calculateGum,
   fmt,
   getEffectiveDecimals,
   parseNum,
+  splitNumberTokens,
   sortExecutors,
   validateFormula,
 } from "@shared/index";
-import { QrCodeBox } from "../components/QrCodeBox";
+import { type MetricRow, ProtocolPrintSheet } from "../components/ProtocolPrintSheet";
+import { UncertaintyAnalysis } from "../components/UncertaintyAnalysis";
+import { Badge, canReviewRole, canWriteRole, labelOf } from "../components/ui";
 import { exportProtocolToXlsx } from "../utils/exportXlsx";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -34,14 +37,6 @@ import type {
   ProtocolStatus,
   VariableMetaInput,
 } from "../types/platform";
-
-const STATUS_BADGE: Record<ProtocolStatus, string> = {
-  DRAFT: "bg-slate-100 text-slate-700 border-slate-300",
-  REVIEW: "bg-amber-100 text-amber-800 border-amber-300",
-  APPROVED: "bg-emerald-100 text-emerald-800 border-emerald-300",
-  ARCHIVED: "bg-slate-200 text-slate-600 border-slate-400",
-  CANCELLED: "bg-rose-100 text-rose-700 border-rose-300",
-};
 
 function renderPrettyMathParts(sym: string, formula: string): React.ReactNode {
   const formatTokens = (s: string) =>
@@ -101,7 +96,7 @@ export function ProtocolWorkspacePage() {
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
   // 00 Metadata
-  const [date, setDate] = useState("2026-12-23");
+  const [date, setDate] = useState("");
   const [product, setProduct] = useState("");
   const [normStd, setNormStd] = useState("");
   const [methodStd, setMethodStd] = useState("");
@@ -132,13 +127,9 @@ export function ProtocolWorkspacePage() {
   // 04 Precision & Tooltip
   const [precisionMode, setPrecisionMode] = useState<string>("auto");
   const [coverageDistribution, setCoverageDistribution] = useState<CoverageDistribution>(
-    () => (localStorage.getItem("slm_coverage_dist") === "rectangular" ? "rectangular" : "normal")
+    "normal"
   );
-  const [coverageProbability, setCoverageProbability] = useState<number>(
-    () => Number(localStorage.getItem("slm_coverage_prob")) || 95.45
-  );
-  const [calcError, setCalcError] = useState("");
-  const [calcResult, setCalcResult] = useState<GumCalculationResult | null>(null);
+  const [coverageProbability, setCoverageProbability] = useState<number>(95.45);
   const [tooltip, setTooltip] = useState<{ html: string; x: number; y: number } | null>(null);
 
   // 05 Decision rule
@@ -146,13 +137,10 @@ export function ProtocolWorkspacePage() {
   const [normMax, setNormMax] = useState("");
 
   const initializedRef = useRef(false);
-  const autosaveTimerRef = useRef<number | null>(null);
+  const lastSavedRef = useRef<string | null>(null);
+  const pendingSaveRef = useRef<{ id: string; payload: unknown } | null>(null);
 
-  const canEdit = Boolean(
-    user &&
-      protocol &&
-      (user.role === "ADMIN" || (user.role === "ENGINEER" && protocol.status !== "APPROVED"))
-  );
+  const canEdit = canWriteRole(user?.role) && protocol?.status === "DRAFT";
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -161,7 +149,7 @@ export function ProtocolWorkspacePage() {
 
   const hydrateFromProtocol = (p: ProtocolFull) => {
     setProtocol(p);
-    setDate(p.date || new Date().toISOString().slice(0, 10));
+    setDate(p.date || new Date().toLocaleDateString("sv-SE"));
     setProduct(p.product || "");
     setNormStd(p.normStd || "");
     setMethodStd(p.methodStd || "");
@@ -178,13 +166,17 @@ export function ProtocolWorkspacePage() {
     setNormMin(p.normMin || "");
     setNormMax(p.normMax || "");
     setPrecisionMode(p.precisionMode || "auto");
-    setCalcResult(p.lastResult || null);
+    setCoverageDistribution(p.coverageDistribution);
+    setCoverageProbability(p.coverageProbability);
+    lastSavedRef.current = null;
     initializedRef.current = true;
   };
 
   useEffect(() => {
     if (!id) return;
+    initializedRef.current = false;
     setLoading(true);
+    setLoadError("");
     Promise.all([getProtocolApi(id), listEquipmentApi().catch(() => [])])
       .then(([p, eq]) => {
         hydrateFromProtocol(p);
@@ -203,82 +195,53 @@ export function ProtocolWorkspacePage() {
     return validateFormula(formula, candidateVars.length ? candidateVars : variables);
   }, [formula, varsText, variables]);
 
-  // Run shared GUM engine locally (identical to backend!)
-  const runCalculation = useCallback(
-    (overrides?: {
-      vars?: string[];
-      meta?: Record<string, VariableMetaInput>;
-      rows?: Array<Record<string, string>>;
-      correlations?: CorrelationPair[];
-      formula?: string;
-      resultSymbol?: string;
-      resultUnit?: string;
-      normMin?: string;
-      normMax?: string;
-      precisionMode?: string;
-    }) => {
-      const useVars = overrides?.vars ?? variables;
-      const useMeta = overrides?.meta ?? meta;
-      const useRows = overrides?.rows ?? rows;
-      const useCorr = overrides?.correlations ?? correlations;
-      const useFormula = overrides?.formula ?? formula;
-      const useSym = overrides?.resultSymbol ?? resultSymbol;
-      const useUnit = overrides?.resultUnit ?? resultUnit;
-      const useMin = overrides?.normMin ?? normMin;
-      const useMax = overrides?.normMax ?? normMax;
-      const usePrec = overrides?.precisionMode ?? precisionMode;
+  const gumInput = useMemo<GumCalculationInput>(() => {
+    const limit = (raw: string) => {
+      const n = raw.trim() === "" ? NaN : parseNum(raw);
+      return Number.isFinite(n) ? n : null;
+    };
+    return {
+      resultSymbol: resultSymbol || "X",
+      resultUnit,
+      formula,
+      variables,
+      meta: Object.fromEntries(
+        variables.map((v) => {
+          const m = meta[v];
+          return [
+            v,
+            {
+              unit: m?.unit || "",
+              U: parseNum(m?.U ?? "0") || 0,
+              k: parseNum(m?.k ?? "2") || 2,
+              mode: m?.mode === "pct" ? ("pct" as const) : ("abs" as const),
+            },
+          ];
+        })
+      ),
+      rows: rows.map((r) => Object.fromEntries(variables.map((v) => [v, parseNum(r[v])]))),
+      correlations,
+      normMin: limit(normMin),
+      normMax: limit(normMax),
+      precisionMode: precisionMode === "auto" ? "auto" : Number(precisionMode),
+      calcMode: "gum",
+      coverageDistribution,
+      coverageProbability,
+    };
+  }, [variables, meta, rows, correlations, formula, resultSymbol, resultUnit, normMin, normMax, precisionMode, coverageDistribution, coverageProbability]);
 
-      try {
-        const numericMeta: Record<string, { unit: string; U: number; k: number; mode: "abs" | "pct" }> = {};
-        for (const v of useVars) {
-          const m = useMeta[v] || { unit: "", U: "0", k: "2", mode: "abs" };
-          numericMeta[v] = {
-            unit: m.unit || "",
-            U: parseNum(m.U) || 0,
-            k: parseNum(m.k) || 2,
-            mode: m.mode === "pct" ? "pct" : "abs",
-          };
-        }
-        const numericRows = useRows.map((r) => {
-          const obj: Record<string, number> = {};
-          for (const v of useVars) {
-            obj[v] = parseNum(r[v]);
-          }
-          return obj;
-        });
-        const minV = useMin.trim() === "" ? null : parseNum(useMin);
-        const maxV = useMax.trim() === "" ? null : parseNum(useMax);
-        const res = calculateGum({
-          resultSymbol: useSym || "X",
-          resultUnit: useUnit || "",
-          formula: useFormula,
-          variables: useVars,
-          meta: numericMeta,
-          rows: numericRows,
-          correlations: useCorr,
-          normMin: Number.isFinite(minV as number) ? minV : null,
-          normMax: Number.isFinite(maxV as number) ? maxV : null,
-          precisionMode: usePrec === "auto" ? "auto" : Number(usePrec),
-          calcMode: "gum",
-          coverageDistribution,
-          coverageProbability,
-        });
-        setCalcError("");
-        setCalcResult(res);
-        return res;
-      } catch (err: any) {
-        setCalcError(err?.message || "Hisoblash xatosi");
-        return null;
-      }
-    },
-    [variables, meta, rows, correlations, formula, resultSymbol, resultUnit, normMin, normMax, precisionMode, coverageDistribution, coverageProbability]
-  );
-
-  // Recalculate whenever inputs change
-  useEffect(() => {
-    if (!initializedRef.current) return;
-    runCalculation();
-  }, [runCalculation]);
+  const isBlank = rows.every((r) => variables.every((v) => !String(r[v] ?? "").trim()));
+  // Locked documents show the stored result, not a recalculated one.
+  const locked = protocol && protocol.status !== "DRAFT" ? protocol.lastResult : null;
+  const { calcResult, calcError } = useMemo(() => {
+    if (locked) return { calcResult: locked, calcError: "" };
+    if (isBlank) return { calcResult: null, calcError: "" };
+    try {
+      return { calcResult: calculateGum(gumInput), calcError: "" };
+    } catch (err: any) {
+      return { calcResult: null, calcError: (err?.message as string) || "Hisoblash xatosi" };
+    }
+  }, [gumInput, locked, isBlank]);
 
   const buildPayload = useCallback(
     () => ({
@@ -298,6 +261,8 @@ export function ProtocolWorkspacePage() {
       normMin,
       normMax,
       precisionMode,
+      coverageDistribution,
+      coverageProbability,
     }),
     [
       date,
@@ -316,37 +281,65 @@ export function ProtocolWorkspacePage() {
       normMin,
       normMax,
       precisionMode,
+      coverageDistribution,
+      coverageProbability,
     ]
   );
 
   const saveToServer = useCallback(
-    async (silent = false) => {
-      if (!id || !canEdit) return;
+    async (silent = false): Promise<boolean> => {
+      if (!id || !canEdit) return true;
+      const payload = buildPayload();
       setSaveState("saving");
       try {
-        const updated = await updateProtocolApi(id, buildPayload());
-        setProtocol(updated);
+        const updated = await updateProtocolApi(id, payload);
+        lastSavedRef.current = JSON.stringify(payload);
+        if (JSON.stringify(pendingSaveRef.current?.payload) === lastSavedRef.current) pendingSaveRef.current = null;
+        setProtocol((current) => (current?.id === updated.id ? updated : current));
         setSaveState("saved");
-        if (!silent) showToast("Bayonnoma saqlandi!");
+        if (!silent) showToast("Bayonnoma saqlandi");
+        return true;
       } catch (err: any) {
         setSaveState("error");
-        if (!silent) showToast(err?.message || "Saqlashda xato");
+        showToast(err?.message || "Saqlashda xato");
+        return false;
       }
     },
     [id, canEdit, buildPayload, showToast]
   );
 
-  // Debounced autosave
+  // Debounced autosave: only when the content really changed
   useEffect(() => {
-    if (!initializedRef.current || !canEdit) return;
-    if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
-    autosaveTimerRef.current = window.setTimeout(() => {
-      saveToServer(true);
-    }, 1800);
-    return () => {
-      if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+    if (!initializedRef.current || !canEdit || !id) return;
+    const payload = buildPayload();
+    const json = JSON.stringify(payload);
+    if (lastSavedRef.current === null) lastSavedRef.current = json;
+    if (lastSavedRef.current === json) {
+      pendingSaveRef.current = null;
+      return;
+    }
+    pendingSaveRef.current = { id, payload };
+    const timer = window.setTimeout(() => saveToServer(true), 1500);
+    return () => window.clearTimeout(timer);
+  }, [id, buildPayload, canEdit, saveToServer]);
+
+  // Leaving the page before the autosave timer fires must not lose edits
+  useEffect(
+    () => () => {
+      const pending = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      if (pending) updateProtocolApi(pending.id, pending.payload).catch(() => undefined);
+    },
+    [id]
+  );
+
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (pendingSaveRef.current) e.preventDefault();
     };
-  }, [buildPayload, canEdit, saveToServer]);
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
 
   // Formula keypad helpers
   const insertToken = (tok: string) => {
@@ -435,13 +428,13 @@ export function ProtocolWorkspacePage() {
     setMeta(nextMeta);
     setRows(nextRows);
     setCorrelations(nextCorr);
-    runCalculation({ vars: newVars, meta: nextMeta, rows: nextRows, correlations: nextCorr });
     showToast("Model qo‘llandi!");
   };
 
   const loadPreset = (key: string) => {
     const p = FORMULA_PRESETS.find((x) => x.key === key);
     if (!p) return;
+    if (!isBlank && !window.confirm("Kiritilgan formula va o‘lchashlar namuna bilan almashtiriladi. Davom etasizmi?")) return;
     setResultSymbol(p.resultSymbol);
     setResultUnit(p.resultUnit);
     setVariables(p.variables);
@@ -464,14 +457,13 @@ export function ProtocolWorkspacePage() {
     equipment.forEach((eq) => {
       const p = eq.param.trim();
       if (!p || !variables.includes(p)) return;
-      if (!nextMeta[p]) nextMeta[p] = { unit: "", U: "0", k: "2", mode: "abs" };
+      nextMeta[p] = { ...(nextMeta[p] || { unit: "", U: "0", k: "2", mode: "abs" }) };
       if (eq.unit.trim()) nextMeta[p].unit = eq.unit.trim();
       if (eq.error.trim() !== "") nextMeta[p].U = eq.error.trim();
       nextMeta[p].mode = eq.mode === "pct" ? "pct" : "abs";
       applied++;
     });
     setMeta(nextMeta);
-    runCalculation({ meta: nextMeta });
     if (!silent) {
       showToast(
         applied ? `${applied} ta kattalikka uskuna ma’lumoti qo‘llandi` : "Mos kattalik topilmadi"
@@ -483,6 +475,7 @@ export function ProtocolWorkspacePage() {
     setEquipment((prev) => [
       ...prev,
       {
+        id: catItem.id,
         param: catItem.param,
         name: catItem.name,
         range: catItem.range,
@@ -492,19 +485,23 @@ export function ProtocolWorkspacePage() {
         serialNumber: catItem.serialNumber,
       },
     ]);
-    showToast(`"${catItem.name}" 01B jadvalga qo‘shildi`);
+    showToast(
+      catItem.status === "ACTIVE"
+        ? `"${catItem.name}" qo‘shildi`
+        : `Diqqat: "${catItem.name}" — ${labelOf(catItem.status).toLowerCase()}`
+    );
   };
 
   const handleImportCsv = () => {
     const lines = csvText
       .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
+      .filter((l) => l.trim());
     if (!lines.length) return;
     const parsedRows: Array<Record<string, string>> = [];
     for (const line of lines) {
-      const cells = line.split(/[\t;,]+/).map((c) => c.trim());
-      if (cells.length === 0) continue;
+      // Tabs and semicolons keep empty cells in place; otherwise decimal commas stay intact
+      const sep = line.includes("\t") ? "\t" : line.includes(";") ? ";" : null;
+      const cells = sep ? line.split(sep).map((c) => c.trim()) : splitNumberTokens(line);
       // skip header line if none of the cells look like numbers
       if (cells.every((c) => Number.isNaN(parseNum(c)))) continue;
       const obj: Record<string, string> = {};
@@ -523,20 +520,27 @@ export function ProtocolWorkspacePage() {
     showToast(`${parsedRows.length} ta o‘lchov qatori import qilindi`);
   };
 
-  const handleStatusChange = async (status: ProtocolStatus) => {
+  const handleStatusChange = async (status: ProtocolStatus, reason = "") => {
     if (!id) return;
     try {
-      const updated = await changeProtocolStatusApi(id, status);
-      setProtocol(updated);
-      showToast(`Holat "${status}" ga o‘zgartirildi`);
+      if (canEdit && !(await saveToServer(true))) return;
+      const updated = await changeProtocolStatusApi(id, status, reason);
+      hydrateFromProtocol(updated);
+      showToast(`Holat: ${labelOf(status)}`);
     } catch (err: any) {
       showToast(err?.message || "Holatni o‘zgartirishda xato");
     }
   };
 
+  const openNewVersion = () => {
+    const reason = window.prompt("Tasdiqlangan bayonnomaning yangi versiyasi ochiladi. Sababini yozing:");
+    if (reason?.trim()) handleStatusChange("DRAFT", reason.trim());
+  };
+
   const handleDuplicate = async () => {
     if (!id) return;
     try {
+      if (canEdit && !(await saveToServer(true))) return;
       const copy = await duplicateProtocolApi(id);
       navigate(`/protocols/${copy.id}`);
     } catch (err: any) {
@@ -547,9 +551,9 @@ export function ProtocolWorkspacePage() {
   const handleServerPdf = async () => {
     if (!id || !protocol) return;
     try {
-      if (canEdit) await saveToServer(true);
+      if (canEdit && !(await saveToServer(true))) return;
       await downloadProtocolPdfApi(id, protocol.code);
-      showToast("Server PDF yuklab olindi");
+      showToast("PDF yuklab olindi");
     } catch (err: any) {
       showToast(err?.message || "PDF xatosi");
     }
@@ -600,10 +604,11 @@ export function ProtocolWorkspacePage() {
     );
   }
 
+  const unfitEquipment = catalog.filter((c) => c.status !== "ACTIVE" && equipment.some((e) => e.id === c.id));
   const dec = calcResult?.decimals ?? 4;
   const detailDec = calcResult?.detailDecimals ?? 4;
 
-  const metricRows: Array<{ label: string; mathHtml: string; render: (v: string) => string }> = calcResult
+  const metricRows: MetricRow[] = calcResult
     ? [
         {
           label: "Birlik",
@@ -651,21 +656,20 @@ export function ProtocolWorkspacePage() {
   return (
     <div className="pb-14">
       {/* Sticky Workspace Action Bar */}
-      <div className="sticky top-[52px] z-30 bg-white/95 backdrop-blur border-b border-slate-200 no-print">
+      <div className="lg:sticky top-[56px] z-10 bg-white/95 backdrop-blur border-b border-slate-200 no-print">
         <div className="max-w-[1400px] mx-auto px-5 py-2 flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-3 flex-wrap">
             <Link to="/protocols" className="text-xs font-semibold text-sky-700 hover:underline">
               ← Ro‘yxat
             </Link>
             <span className="font-mono font-bold text-sm text-slate-900">{protocol.code}</span>
-            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${STATUS_BADGE[protocol.status]}`}>
-              {protocol.status}
-            </span>
+            <Badge code={protocol.status} />
+            {protocol.version > 1 && <span className="text-xs text-slate-500">{protocol.version}-versiya</span>}
             {canEdit && (
               <span className="text-[11px] text-slate-500">
                 {saveState === "saving" && "Saqlanmoqda..."}
-                {saveState === "saved" && "✔ Avtosaqlangan"}
-                {saveState === "error" && "✖ Saqlashda xato"}
+                {saveState === "saved" && "Saqlangan"}
+                {saveState === "error" && "Saqlanmadi"}
               </span>
             )}
           </div>
@@ -679,7 +683,7 @@ export function ProtocolWorkspacePage() {
                 Saqlash
               </button>
             )}
-            {(user?.role === "ADMIN" || user?.role === "ENGINEER") && protocol.status === "DRAFT" && (
+            {canEdit && (
               <button
                 type="button"
                 onClick={() => handleStatusChange("REVIEW")}
@@ -688,25 +692,43 @@ export function ProtocolWorkspacePage() {
                 Tekshiruvga yuborish
               </button>
             )}
-            {(user?.role === "ADMIN" || user?.role === "REVIEWER") && protocol.status === "REVIEW" && (
+            {canReviewRole(user?.role) && protocol.status === "REVIEW" && (
               <button
                 type="button"
                 onClick={() => handleStatusChange("APPROVED")}
-                className="px-3 py-1.5 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-300 text-xs font-bold"
+                className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800"
               >
                 Tasdiqlash
+              </button>
+            )}
+            {protocol.status === "REVIEW" && (canReviewRole(user?.role) || protocol.createdBy?.id === user?.id) && (
+              <button
+                type="button"
+                onClick={() => handleStatusChange("DRAFT")}
+                className="px-3 py-1.5 rounded-lg border border-rose-300 bg-white text-rose-800 text-xs font-semibold"
+              >
+                Qoralamaga qaytarish
+              </button>
+            )}
+            {canReviewRole(user?.role) && protocol.status === "APPROVED" && (
+              <button
+                type="button"
+                onClick={openNewVersion}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+              >
+                Yangi versiya ochish
               </button>
             )}
             {user?.role === "ADMIN" && protocol.status !== "ARCHIVED" && (
               <button
                 type="button"
-                onClick={() => handleStatusChange("ARCHIVED")}
+                onClick={() => window.confirm("Bayonnoma arxivlansinmi? Arxivdan qaytarib bo‘lmaydi.") && handleStatusChange("ARCHIVED")}
                 className="px-3 py-1.5 rounded-lg bg-slate-200 text-slate-800 text-xs font-semibold"
               >
                 Arxivlash
               </button>
             )}
-            {(user?.role === "ADMIN" || user?.role === "ENGINEER") && (
+            {canWriteRole(user?.role) && (
               <button
                 type="button"
                 onClick={handleDuplicate}
@@ -717,7 +739,10 @@ export function ProtocolWorkspacePage() {
             )}
             <button
               type="button"
-              onClick={() => protocol && exportProtocolToXlsx(protocol, calcResult)}
+              onClick={async () => {
+                if (canEdit && !(await saveToServer(true))) return;
+                exportProtocolToXlsx({ ...protocol, ...buildPayload() }, calcResult);
+              }}
               className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-semibold hover:bg-emerald-100"
             >
               Excel (.xlsx)
@@ -727,14 +752,14 @@ export function ProtocolWorkspacePage() {
               onClick={handleServerPdf}
               className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800"
             >
-              📄 Server PDF
+              PDF yuklab olish
             </button>
             <button
               type="button"
               onClick={handlePrintPdf}
               className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold hover:bg-slate-50"
             >
-              🖨 A4 Chop etish
+              Chop etish
             </button>
           </div>
         </div>
@@ -749,7 +774,6 @@ export function ProtocolWorkspacePage() {
               <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 font-mono">00</span>
               Noaniqlik bayonnomasi ma’lumotlari
             </div>
-            <span className="text-xs text-slate-500 font-semibold">Измерительная задача</span>
           </div>
           <div className="p-4 space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
@@ -856,7 +880,7 @@ export function ProtocolWorkspacePage() {
                 )}
               </div>
               <div className="px-4 py-1.5 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500 font-semibold">
-                Standart: ISO/IEC Guide 98-3 (xavfsiz parser — <code>new Function</code> siz)
+                Standart: ISO/IEC Guide 98-3
               </div>
               <div className="p-4 space-y-3">
                 <div className="grid grid-cols-2 gap-2.5">
@@ -1023,9 +1047,23 @@ export function ProtocolWorkspacePage() {
                         >
                           {variables.map((v) => <option key={v} value={v}>{v}</option>)}
                         </select>
-                        <span className="px-2 py-1 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[11px] font-mono font-bold">
-                          {detail ? `r=${fmt(detail.r, 3)}` : "Avto"}
-                        </span>
+                        <input
+                          aria-label="Korrelyatsiya koeffitsienti r"
+                          title="Bo‘sh qoldirilsa, r o‘lchashlardan hisoblanadi"
+                          disabled={!canEdit}
+                          type="number"
+                          min={-1}
+                          max={1}
+                          step="any"
+                          value={c.r ?? ""}
+                          placeholder={detail ? fmt(detail.r, 3) : "Avto"}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const r = raw === "" ? null : Math.max(-1, Math.min(1, Number(raw)));
+                            setCorrelations(correlations.map((x, j) => (j === i ? { ...x, r, auto: r === null } : x)));
+                          }}
+                          className="w-20 px-2 py-1 border rounded text-xs font-mono"
+                        />
                         {canEdit && (
                           <button
                             type="button"
@@ -1065,9 +1103,9 @@ export function ProtocolWorkspacePage() {
                         className="px-2 py-1 rounded-lg border text-xs bg-white"
                       >
                         <option value="">Katalogdan qo‘shish...</option>
-                        {catalog.map((c) => (
+                        {catalog.filter((c) => c.status !== "RETIRED").map((c) => (
                           <option key={c.id} value={c.id}>
-                            [{c.param}] {c.name} ({c.error}{c.mode === "pct" ? "%" : c.unit})
+                            [{c.param}] {c.name} ({c.error}{c.mode === "pct" ? "%" : c.unit}){c.status !== "ACTIVE" ? ` — ${labelOf(c.status)}` : ""}
                           </option>
                         ))}
                       </select>
@@ -1094,8 +1132,13 @@ export function ProtocolWorkspacePage() {
                   </div>
                 )}
               </div>
+              {unfitEquipment.length > 0 && (
+                <div className="mx-4 mt-4 px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold">
+                  Yaroqliligi tasdiqlanmagan uskuna ishlatilgan: {unfitEquipment.map((c) => `${c.name} (${labelOf(c.status).toLowerCase()})`).join(", ")}
+                </div>
+              )}
               <div className="p-4 overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
+                <table className="w-full min-w-[640px] text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b text-sky-800 font-mono">
                       <th className="p-2 text-left w-16">Kattalik</th>
@@ -1180,7 +1223,7 @@ export function ProtocolWorkspacePage() {
                 </div>
               )}
               <div className="p-4 overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
+                <table className="w-full text-xs border-collapse" style={{ minWidth: 100 + variables.length * 130 }}>
                   <thead>
                     <tr className="bg-slate-50 border-b text-sky-800 font-mono">
                       <th className="p-2 w-20"></th>
@@ -1291,6 +1334,7 @@ export function ProtocolWorkspacePage() {
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <select
+                    disabled={!canEdit}
                     value={`${coverageDistribution}:${coverageProbability}`}
                     onChange={(e) => {
                       const [dist, pStr] = e.target.value.split(":");
@@ -1317,14 +1361,14 @@ export function ProtocolWorkspacePage() {
                   </select>
                   <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-lg px-2 py-0.5 text-xs">
                     <span className="text-slate-500">Aniqlik:</span>
-                    <button type="button" onClick={() => stepDecimals(-1)} className="px-1.5 font-bold">−</button>
-                    <select value={precisionMode} onChange={(e) => setPrecisionMode(e.target.value)} className="bg-transparent font-semibold text-xs">
+                    <button type="button" disabled={!canEdit} aria-label="Xonani kamaytirish" onClick={() => stepDecimals(-1)} className="px-1.5 font-bold">−</button>
+                    <select disabled={!canEdit} value={precisionMode} onChange={(e) => setPrecisionMode(e.target.value)} className="bg-transparent font-semibold text-xs">
                       <option value="auto">Avto</option>
                       {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
                         <option key={n} value={String(n)}>{n} xona</option>
                       ))}
                     </select>
-                    <button type="button" onClick={() => stepDecimals(1)} className="px-1.5 font-bold">+</button>
+                    <button type="button" disabled={!canEdit} aria-label="Xonani oshirish" onClick={() => stepDecimals(1)} className="px-1.5 font-bold">+</button>
                   </div>
                   <button
                     type="button"
@@ -1336,6 +1380,9 @@ export function ProtocolWorkspacePage() {
                 </div>
               </div>
               <div className="p-4 space-y-4">
+                {!calcResult && !calcError && (
+                  <p className="text-sm text-slate-500">O‘lchashlarni kiriting, natija shu yerda chiqadi.</p>
+                )}
                 {calcError && (
                   <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
                     {calcError}
@@ -1359,21 +1406,21 @@ export function ProtocolWorkspacePage() {
 
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="text-[11px] uppercase text-slate-500">Standart u_c(y)</div>
+                        <div className="text-[11px] text-slate-500">Standart u_c(y)</div>
                         <div className="font-mono font-bold text-sm mt-0.5">{fmt(calcResult.uC, detailDec + 1)} {calcResult.resultUnit}</div>
                       </div>
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="text-[11px] uppercase text-slate-500">Erkinlik ν_eff</div>
+                        <div className="text-[11px] text-slate-500">Erkinlik ν_eff</div>
                         <div className="font-mono font-bold text-sm mt-0.5">{Number.isFinite(calcResult.veff) ? fmt(calcResult.veff, 2) : "∞"}</div>
                       </div>
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="text-[11px] uppercase text-slate-500">
+                        <div className="text-[11px] text-slate-500">
                           Qamrov k (P={calcResult.coverageProbability}%)
                         </div>
                         <div className="font-mono font-bold text-sm mt-0.5">{fmt(calcResult.k, 2)}</div>
                       </div>
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="text-[11px] uppercase text-slate-500">Kengaytirilgan U</div>
+                        <div className="text-[11px] text-slate-500">Kengaytirilgan U</div>
                         <div className="font-mono font-bold text-sm mt-0.5">{fmt(calcResult.U, detailDec + 1)} {calcResult.resultUnit}</div>
                       </div>
                     </div>
@@ -1500,7 +1547,7 @@ export function ProtocolWorkspacePage() {
                   </tbody>
                 </table>
 
-                {calcResult && (
+                {calcResult && (calcResult.decision.normMin !== null || calcResult.decision.normMax !== null) && (
                   <div
                     className={`px-4 py-3 rounded-xl border font-bold flex items-center justify-between flex-wrap gap-2 ${
                       calcResult.decision.compliant
@@ -1509,17 +1556,31 @@ export function ProtocolWorkspacePage() {
                     }`}
                   >
                     <span className="text-sm">
-                      Natija ({fmt(calcResult.y, 2)} {calcResult.resultUnit}): dan ={" "}
-                      {fmt(calcResult.decision.pFrom, 2)}%, gacha ={" "}
-                      {fmt(calcResult.decision.pTo, 2)}%.
+                      Natija: {fmt(calcResult.y, dec)} {calcResult.resultUnit}
                     </span>
                     <span className="px-3 py-1 rounded-full bg-white/80 text-xs uppercase tracking-wider">
-                      {calcResult.decision.status}
+                      {labelOf(calcResult.decision.status)}
                     </span>
                   </div>
                 )}
               </div>
             </section>
+
+            {calcResult && <UncertaintyAnalysis input={gumInput} result={calcResult} />}
+
+            {protocol.revisions.length > 0 && (
+              <section className="bg-white border border-slate-300 rounded-2xl p-4">
+                <h2 className="text-xs font-bold uppercase text-slate-600">Oldingi versiyalar</h2>
+                <ul className="mt-2 divide-y text-xs">
+                  {protocol.revisions.map((r) => (
+                    <li key={r.id} className="py-1.5 flex justify-between gap-3">
+                      <span><strong>{r.version}-versiya</strong> — {r.reason}</span>
+                      <span className="text-slate-500 font-mono whitespace-nowrap">{r.createdAt.slice(0, 10)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
 
             {/* Audit History */}
             {protocol.auditLogs.length > 0 && (
@@ -1546,46 +1607,25 @@ export function ProtocolWorkspacePage() {
         </div>
       </div>
 
-      {/* A4 PRINT SHEET (visible only when printing) */}
-      <section className="hidden print:block p-6 text-slate-900 text-xs space-y-4">
-        <div className="border-2 border-slate-900 p-3 text-center">
-          <h1 className="text-base font-extrabold uppercase tracking-wide">
-            O‘lchov noaniqligi bayonnomasi
-          </h1>
-          <p className="text-[10px] text-slate-600">
-            ISO/IEC Guide 98-3:2008 va ILAC-G8:09/2019 asosida shakllantirilgan jurnal ko‘chirmasi
-          </p>
-        </div>
-        <table className="w-full border-collapse border border-slate-700 text-[11px]">
-          <tbody>
-            <tr><th className="border border-slate-700 p-1.5 text-left bg-slate-100 w-1/3">Bayonnoma / holati</th><td className="border border-slate-700 p-1.5">{protocol.code} ({protocol.status})</td></tr>
-            <tr><th className="border border-slate-700 p-1.5 text-left bg-slate-100">Sana</th><td className="border border-slate-700 p-1.5">{date}</td></tr>
-            <tr><th className="border border-slate-700 p-1.5 text-left bg-slate-100">Mahsulot nomi</th><td className="border border-slate-700 p-1.5">{product || "—"}</td></tr>
-            <tr><th className="border border-slate-700 p-1.5 text-left bg-slate-100">Norma standarti</th><td className="border border-slate-700 p-1.5">{normStd || "—"}</td></tr>
-            <tr><th className="border border-slate-700 p-1.5 text-left bg-slate-100">Sinov uslubi</th><td className="border border-slate-700 p-1.5">{methodStd || "—"}</td></tr>
-          </tbody>
-        </table>
-        {calcResult && (
-          <div className="border-2 border-emerald-600 bg-emerald-50 p-3 flex justify-between font-extrabold text-sm">
-            <span>Sinov natijasi: {calcResult.resultSymbol} =</span>
-            <span>{fmt(calcResult.y, dec)} ± {fmt(calcResult.U, dec)} {calcResult.resultUnit}</span>
-          </div>
-        )}
-        <div className="flex items-end justify-between gap-4 pt-4">
-          <div className="flex-1 space-y-2">
-            <div className="font-bold uppercase">Imzolar:</div>
-            {sortedExecutors.map((ex, i) => (
-              <div key={i} className="flex justify-between border-b border-dashed border-slate-500 pb-1">
-                <span>{i + 1}. {ex.cat} — {ex.name}</span>
-                <span>Imzo: _______________</span>
-              </div>
-            ))}
-          </div>
-          {protocol.verifyToken && (
-            <QrCodeBox token={protocol.verifyToken} size={84} label={protocol.code} />
-          )}
-        </div>
-      </section>
+      <ProtocolPrintSheet
+        code={protocol.code}
+        status={protocol.status}
+        version={protocol.version}
+        verifyToken={protocol.verifyToken}
+        date={date}
+        product={product}
+        normStd={normStd}
+        methodStd={methodStd}
+        resultSymbol={resultSymbol}
+        formula={formula}
+        variables={variables}
+        meta={meta}
+        equipment={equipment}
+        rows={rows}
+        executors={sortedExecutors}
+        result={calcResult}
+        metricRows={metricRows}
+      />
 
       {/* Hover Tooltip */}
       {tooltip && (

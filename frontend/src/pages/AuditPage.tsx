@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ROLE_LABEL } from "../components/ui";
 import { listAuditApi } from "../services/api";
 
 export function AuditPage() {
@@ -34,7 +35,7 @@ export function AuditPage() {
               {logs.map((l) => (
                 <tr key={l.id} className="hover:bg-slate-50">
                   <td className="p-2.5 font-mono whitespace-nowrap">{new Date(l.createdAt).toLocaleString()}</td>
-                  <td className="p-2.5 font-semibold">{l.user?.fullName || "Tizim"} <span className="text-slate-400">({l.user?.role || ""})</span></td>
+                  <td className="p-2.5 font-semibold">{l.user?.fullName || "Tizim"} <span className="text-slate-400">{l.user && `(${ROLE_LABEL[l.user.role as keyof typeof ROLE_LABEL]})`}</span></td>
                   <td className="p-2.5 font-mono font-bold text-sky-800">{l.action}</td>
                   <td className="p-2.5 font-mono">{l.entityType} <span className="text-slate-400">{l.entityId}</span></td>
                   <td className="p-2.5 font-mono text-slate-600">{JSON.stringify(l.details)}</td>

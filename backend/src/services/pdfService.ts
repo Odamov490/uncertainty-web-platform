@@ -7,6 +7,8 @@ import {
 } from "../../../shared/src/index";
 
 export interface PdfProtocolData {
+  laboratory: { name: string; accreditationNo: string; address: string; phone: string };
+  version: number;
   code: string;
   date: string;
   product: string;
@@ -26,25 +28,18 @@ export interface PdfProtocolData {
   lastResult: GumCalculationResult | null;
 }
 
-function safePdfText(input: unknown): string {
-  return String(input ?? "")
-    .replace(/‘|’|ʻ|`/g, "'")
-    .replace(/–|—/g, "-")
-    .replace(/×/g, "x")
-    .replace(/·/g, "*")
-    .replace(/÷/g, "/")
-    .replace(/−/g, "-")
-    .replace(/≥/g, ">=")
-    .replace(/≤/g, "<=")
-    .replace(/±/g, "+/-")
-    .replace(/ν/g, "v")
-    .replace(/ρ/g, "rho")
-    .replace(/√/g, "sqrt")
-    .replace(/∞/g, "inf")
-    .replace(/³/g, "3")
-    .replace(/²/g, "2")
-    .replace(/[^\x20-\x7E\xA0-\xFF]/g, "");
-}
+const safePdfText = (input: unknown): string => String(input ?? "");
+
+const STATUS_LABEL: Record<string, string> = {
+  DRAFT: "qoralama",
+  REVIEW: "tekshiruvda",
+  APPROVED: "tasdiqlangan",
+  ARCHIVED: "arxiv",
+  CANCELLED: "bekor qilingan",
+};
+
+const FONT = require.resolve("dejavu-fonts-ttf/ttf/DejaVuSansCondensed.ttf");
+const FONT_BOLD = require.resolve("dejavu-fonts-ttf/ttf/DejaVuSansCondensed-Bold.ttf");
 
 export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -53,9 +48,12 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
       margin: 40,
       info: {
         Title: `Bayonnoma ${data.code}`,
-        Author: "Universal Noaniqlik Platformasi",
+        Author: "SLM Noaniqlik platformasi",
       },
     });
+
+    doc.registerFont("Regular", FONT);
+    doc.registerFont("Bold", FONT_BOLD);
 
     const chunks: Buffer[] = [];
     doc.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -66,17 +64,29 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
     const left = doc.page.margins.left;
 
     // Header
-    doc.rect(left, doc.y, pageWidth, 48).fillAndStroke("#f8fafc", "#0f172a");
+    const lab = data.laboratory;
+    doc.font("Bold").fontSize(11).fillColor("#0f172a").text(lab.name, { align: "center" });
+    const labLine = [
+      lab.accreditationNo && `Akkreditatsiya № ${lab.accreditationNo}`,
+      lab.address,
+      lab.phone,
+    ]
+      .filter(Boolean)
+      .join("  |  ");
+    if (labLine) doc.font("Regular").fontSize(8).fillColor("#475569").text(labLine, { align: "center" });
+    doc.moveDown(0.8);
+    const titleY = doc.y;
+    doc.rect(left, titleY, pageWidth, 44).fillAndStroke("#f8fafc", "#0f172a");
     doc
       .fillColor("#0f172a")
-      .font("Helvetica-Bold")
+      .font("Bold")
       .fontSize(14)
-      .text("O'LCHOV NOANIQLIGI BAYONNOMASI", left, doc.y - 40, {
+      .text("O'LCHOV NOANIQLIGI BAYONNOMASI", left, titleY + 7, {
         width: pageWidth,
         align: "center",
       });
     doc
-      .font("Helvetica")
+      .font("Regular")
       .fontSize(8.5)
       .fillColor("#475569")
       .text("ISO/IEC Guide 98-3:2008 va ILAC-G8:09/2019 asosida shakllantirilgan", left, doc.y + 2, {
@@ -84,7 +94,7 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
         align: "center",
       });
 
-    doc.moveDown(2);
+    doc.y = titleY + 54;
 
     // Metadata table
     const drawKvRow = (label: string, value: string) => {
@@ -93,12 +103,12 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
       const vw = pageWidth - lw;
       doc.rect(left, y, lw, 20).fillAndStroke("#f1f5f9", "#334155");
       doc.rect(left + lw, y, vw, 20).fillAndStroke("#ffffff", "#334155");
-      doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(8.5).text(safePdfText(label), left + 6, y + 6, { width: lw - 12 });
-      doc.font("Helvetica").text(safePdfText(value || "-"), left + lw + 6, y + 6, { width: vw - 12 });
+      doc.fillColor("#0f172a").font("Bold").fontSize(8.5).text(safePdfText(label), left + 6, y + 6, { width: lw - 12 });
+      doc.font("Regular").text(safePdfText(value || "-"), left + lw + 6, y + 6, { width: vw - 12 });
       doc.y = y + 20;
     };
 
-    drawKvRow("Bayonnoma raqami / holati", `${data.code} (${data.status})`);
+    drawKvRow("Bayonnoma raqami / holati", `${data.code}, ${data.version}-versiya (${STATUS_LABEL[data.status] ?? data.status})`);
     drawKvRow("Sana", data.date);
     drawKvRow("Mahsulot nomi", data.product);
     drawKvRow("Norma standarti", data.normStd);
@@ -111,7 +121,7 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
       doc.rect(left, y, 4, 14).fill("#0284c7");
       doc
         .fillColor("#0f172a")
-        .font("Helvetica-Bold")
+        .font("Bold")
         .fontSize(10)
         .text(safePdfText(title), left + 10, y + 2);
       doc.y = y + 20;
@@ -125,7 +135,7 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
       let x = left;
       headers.forEach((h, i) => {
         doc.rect(x, y, widths[i], rowH).fillAndStroke("#f1f5f9", "#334155");
-        doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(7.5).text(safePdfText(h), x + 4, y + 5, {
+        doc.fillColor("#0f172a").font("Bold").fontSize(7.5).text(safePdfText(h), x + 4, y + 5, {
           width: widths[i] - 8,
           align: "center",
         });
@@ -134,7 +144,7 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
       y += rowH;
       if (!rows.length) {
         doc.rect(left, y, pageWidth, rowH).stroke("#334155");
-        doc.font("Helvetica").fontSize(7.5).text("Kiritilmagan", left, y + 5, { width: pageWidth, align: "center" });
+        doc.font("Regular").fontSize(7.5).text("Kiritilmagan", left, y + 5, { width: pageWidth, align: "center" });
         y += rowH;
       } else {
         for (const r of rows) {
@@ -145,7 +155,7 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
           x = left;
           r.forEach((cell, i) => {
             doc.rect(x, y, widths[i], rowH).stroke("#334155");
-            doc.fillColor("#0f172a").font("Helvetica").fontSize(7.5).text(safePdfText(cell), x + 4, y + 5, {
+            doc.fillColor("#0f172a").font("Regular").fontSize(7.5).text(safePdfText(cell), x + 4, y + 5, {
               width: widths[i] - 8,
               align: i === 0 ? "center" : "left",
             });
@@ -211,11 +221,11 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
       doc.rect(left, boxY, pageWidth, 34).fillAndStroke("#dcfce7", "#16a34a");
       doc
         .fillColor("#14532d")
-        .font("Helvetica-Bold")
+        .font("Bold")
         .fontSize(12)
         .text(
           safePdfText(
-            `Sinov natijasi: ${res.resultSymbol} = ${fmt(res.y, dec)} +/- ${fmt(res.U, dec)} ${res.resultUnit}`
+            `Sinov natijasi: ${res.resultSymbol} = ${fmt(res.y, dec)} ± ${fmt(res.U, dec)} ${res.resultUnit}`
           ),
           left + 12,
           boxY + 10,
@@ -224,12 +234,12 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
       doc.y = boxY + 42;
 
       doc
-        .font("Helvetica")
+        .font("Regular")
         .fontSize(8.5)
         .fillColor("#0f172a")
         .text(
           safePdfText(
-            `u_c(y) = ${fmt(res.uC, dDec + 1)} ${res.resultUnit}   |   v_eff = ${Number.isFinite(res.veff) ? fmt(res.veff, 2) : "inf"}   |   k = ${fmt(res.k, 2)} (P = 95%)   |   U = ${fmt(res.U, dDec + 1)} ${res.resultUnit}`
+            `u_c(y) = ${fmt(res.uC, dDec + 1)} ${res.resultUnit}   |   ν_eff = ${Number.isFinite(res.veff) ? fmt(res.veff, 2) : "∞"}   |   k = ${fmt(res.k, 2)} (P = ${res.coverageProbability}%)   |   U = ${fmt(res.U, dDec + 1)} ${res.resultUnit}`
           ),
           left,
           doc.y
@@ -257,11 +267,11 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
       doc.rect(left, dBoxY, pageWidth, 28).fillAndStroke(bg, border);
       doc
         .fillColor(fg)
-        .font("Helvetica-Bold")
+        .font("Bold")
         .fontSize(9.5)
         .text(
           safePdfText(
-            `Chegara: [${data.normMin || "-"} ; ${data.normMax || "-"}] ${res.resultUnit}  |  dan = ${fmt(d.pFrom, 2)}%, gacha = ${fmt(d.pTo, 2)}%  ->  ${d.status}`
+            `Chegara: [${data.normMin || "-"} ; ${data.normMax || "-"}] ${res.resultUnit}  |  dan = ${fmt(d.pFrom, 2)}%, gacha = ${fmt(d.pTo, 2)}%  →  ${d.status}`
           ),
           left + 10,
           dBoxY + 9,
@@ -269,7 +279,7 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
         );
       doc.y = dBoxY + 34;
     } else {
-      doc.font("Helvetica").fontSize(9).fillColor("#475569").text("Hisoblash natijalari mavjud emas.");
+      doc.font("Regular").fontSize(9).fillColor("#475569").text("Hisoblash natijalari mavjud emas.");
     }
 
     // 5. Signatures
@@ -277,14 +287,14 @@ export function generateProtocolPdfBuffer(data: PdfProtocolData): Promise<Buffer
     const sorted = sortExecutors(data.executors.map((e) => ({ cat: e.category, name: e.name })));
     if (!sorted.length) {
       doc
-        .font("Helvetica")
+        .font("Regular")
         .fontSize(9)
         .fillColor("#0f172a")
         .text("1. Mutaxassis: _________________________    Imzo: _______________");
     } else {
       sorted.forEach((ex, i) => {
         doc
-          .font("Helvetica")
+          .font("Regular")
           .fontSize(9)
           .fillColor("#0f172a")
           .text(

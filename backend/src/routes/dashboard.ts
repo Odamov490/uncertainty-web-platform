@@ -1,11 +1,12 @@
 import { Router } from "express";
 import { prisma } from "../lib/prisma";
-import { requireAuth, requireRoles } from "../middleware/auth";
+import { AuthRequest, labOf, requireAuth, requireRoles } from "../middleware/auth";
 
 const router = Router();
 
-router.get("/audit", requireAuth, requireRoles("ADMIN"), async (_req, res) => {
+router.get("/audit", requireAuth, requireRoles("ADMIN"), async (req: AuthRequest, res) => {
   const logs = await prisma.auditLog.findMany({
+    where: { laboratoryId: labOf(req) },
     orderBy: { createdAt: "desc" },
     take: 200,
     include: {
@@ -34,7 +35,8 @@ router.get("/audit", requireAuth, requireRoles("ADMIN"), async (_req, res) => {
   });
 });
 
-router.get("/dashboard", requireAuth, async (_req, res) => {
+router.get("/dashboard", requireAuth, async (req: AuthRequest, res) => {
+  const laboratoryId = labOf(req);
   const now = new Date();
   const in30Days = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
@@ -47,38 +49,46 @@ router.get("/dashboard", requireAuth, async (_req, res) => {
     recentMeVer,
     expiringEquipment,
     blockedEquipment,
+    totalProtocols,
+    totalEquipment,
+    recentProficiency,
   ] = await Promise.all([
     prisma.protocol.findMany({
+      where: { laboratoryId },
       orderBy: { updatedAt: "desc" },
       take: 6,
       select: { id: true, code: true, date: true, product: true, status: true, lastResultJson: true },
     }),
-    prisma.protocol.count({ where: { status: "REVIEW" } }),
-    prisma.equipmentVerification.count({ where: { status: "REVIEW" } }),
-    prisma.methodVerification.count({ where: { status: "REVIEW" } }),
+    prisma.protocol.count({ where: { laboratoryId, status: "REVIEW" } }),
+    prisma.equipmentVerification.count({ where: { laboratoryId, status: "REVIEW" } }),
+    prisma.methodVerification.count({ where: { laboratoryId, status: "REVIEW" } }),
     prisma.equipmentVerification.findMany({
+      where: { laboratoryId },
       orderBy: { updatedAt: "desc" },
       take: 5,
       include: { equipment: { select: { name: true } } },
     }),
     prisma.methodVerification.findMany({
+      where: { laboratoryId },
       orderBy: { updatedAt: "desc" },
       take: 5,
       select: { id: true, number: true, date: true, methodStandard: true, conclusion: true, status: true },
     }),
     prisma.equipmentCatalog.findMany({
       where: {
-        nextVerificationDue: { lte: in30Days },
-        status: { not: "RETIRED" },
+        laboratoryId,
+        OR: [{ nextVerificationDue: { lte: in30Days } }, { validUntil: { lte: in30Days } }],
+        status: { notIn: ["RETIRED", "BLOCKED"] },
       },
       orderBy: { nextVerificationDue: "asc" },
-      take: 10,
     }),
     prisma.equipmentCatalog.findMany({
-      where: { status: "BLOCKED" },
+      where: { laboratoryId, status: "BLOCKED" },
       orderBy: { updatedAt: "desc" },
-      take: 10,
     }),
+    prisma.protocol.count({ where: { laboratoryId } }),
+    prisma.equipmentCatalog.count({ where: { laboratoryId, status: { not: "RETIRED" } } }),
+    prisma.proficiencyTest.findMany({ where: { laboratoryId }, orderBy: { date: "desc" }, take: 5 }),
   ]);
 
   res.json({
@@ -90,10 +100,13 @@ router.get("/dashboard", requireAuth, async (_req, res) => {
         pendingMeVer,
         expiringEquipment: expiringEquipment.length,
         blockedEquipment: blockedEquipment.length,
+        totalProtocols,
+        totalEquipment,
       },
       recentProtocols,
       recentEqVer,
       recentMeVer,
+      recentProficiency,
       expiringEquipment,
       blockedEquipment,
     },

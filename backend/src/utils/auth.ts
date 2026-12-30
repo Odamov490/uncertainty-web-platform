@@ -18,7 +18,10 @@ export interface JwtPayload {
   exp: number;
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || "dev-only-uncertainty-secret-change-in-env";
+const JWT_SECRET = process.env.JWT_SECRET || "";
+if (JWT_SECRET.length < 16 || JWT_SECRET.startsWith("change-me")) {
+  throw new Error("JWT_SECRET .env faylida kamida 16 belgili tasodifiy qiymat bo‘lishi kerak (namunadagi qiymat qabul qilinmaydi)");
+}
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 export function isAdmin(role?: string) {

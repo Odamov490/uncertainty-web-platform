@@ -47,7 +47,7 @@ export function ControlChartsPage() {
     try {
       await createControlSeriesApi(newSeries);
       setNewSeries({ ...newSeries, name: "", unit: "" });
-      load();
+      await load();
     } catch (err: any) {
       setError(err?.message || "Xato");
     }
@@ -68,7 +68,7 @@ export function ControlChartsPage() {
   return (
     <div className="max-w-[1300px] mx-auto px-5 py-6 space-y-6">
       <div>
-        <h1 className="text-xl font-extrabold text-slate-900">Nazorat kartalari (A2 — Shewhart)</h1>
+        <h1 className="text-xl font-extrabold text-slate-900">Nazorat kartalari</h1>
         <p className="text-xs text-slate-500">
           O‘rtacha ±2s (ogohlantirish) va ±3s (harakat chegarasi), Nelson qoidalari bilan nazorat
         </p>
@@ -77,7 +77,7 @@ export function ControlChartsPage() {
 
       {canWrite && (
         <form onSubmit={handleCreateSeries} className="bg-white border border-slate-300 rounded-2xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3">
-          <select value={newSeries.equipmentId} onChange={(e) => setNewSeries({ ...newSeries, equipmentId: e.target.value })} className="px-3 py-1.5 border rounded-lg text-sm">
+          <select value={newSeries.equipmentId} onChange={(e) => setNewSeries({ ...newSeries, equipmentId: e.target.value })} aria-label="Uskuna" className="px-3 py-1.5 border rounded-lg text-sm">
             {equipment.map((eq) => <option key={eq.id} value={eq.id}>{eq.name}</option>)}
           </select>
           <input required placeholder="Seriya nomi" value={newSeries.name} onChange={(e) => setNewSeries({ ...newSeries, name: e.target.value })} className="px-3 py-1.5 border rounded-lg text-sm" />
@@ -127,7 +127,7 @@ export function ControlChartsPage() {
 
               {chart && chart.violations.length > 0 && (
                 <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
-                  ⚠ Qoida buzilishi: {chart.violations.map((v) => v.message).join("; ")}
+                  Qoida buzilishi: {chart.violations.map((v) => v.message).join("; ")}
                 </div>
               )}
 
@@ -141,14 +141,14 @@ export function ControlChartsPage() {
                       <Tooltip />
                       {chart && (
                         <>
-                          <ReferenceLine y={chart.center} stroke="#0f172a" strokeDasharray="2 2" />
-                          <ReferenceLine y={chart.ucl2} stroke="#d97706" strokeDasharray="4 4" />
-                          <ReferenceLine y={chart.lcl2} stroke="#d97706" strokeDasharray="4 4" />
-                          <ReferenceLine y={chart.ucl3} stroke="#dc2626" />
-                          <ReferenceLine y={chart.lcl3} stroke="#dc2626" />
+                          <ReferenceLine ifOverflow="extendDomain" y={chart.center} stroke="#0f172a" strokeDasharray="2 2" />
+                          <ReferenceLine ifOverflow="extendDomain" y={chart.ucl2} stroke="#d97706" strokeDasharray="4 4" />
+                          <ReferenceLine ifOverflow="extendDomain" y={chart.lcl2} stroke="#d97706" strokeDasharray="4 4" />
+                          <ReferenceLine ifOverflow="extendDomain" y={chart.ucl3} stroke="#dc2626" />
+                          <ReferenceLine ifOverflow="extendDomain" y={chart.lcl3} stroke="#dc2626" />
                         </>
                       )}
-                      <Line type="monotone" dataKey="value" stroke="#0284c7" strokeWidth={2} dot={{ r: 3 }} />
+                      <Line type="linear" isAnimationActive={false} dataKey="value" stroke="#0284c7" strokeWidth={2} dot={{ r: 3 }} />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
